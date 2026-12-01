@@ -421,9 +421,12 @@ def save_logins():
 
 
 def normalize_origin(addr: str):
-    """'http://192.168.1.111:8085/anything' -> 'http://192.168.1.111:8085', or None if unusable."""
+    """'192.168.1.111:8085/x' or 'http://192.168.1.111:8085/x' -> 'http://192.168.1.111:8085', or None."""
+    addr = addr.strip()
+    if "://" not in addr:
+        addr = "http://" + addr  # people leave the http:// off
     try:
-        u = _urlsplit(addr.strip())
+        u = _urlsplit(addr)
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
             return None
         return f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
@@ -431,49 +434,68 @@ def normalize_origin(addr: str):
         return None
 
 
-def render_logins(csrf: str, msg: str = "") -> bytes:
+def clean_nick(raw: str) -> str:
+    """'Void Spark', 'void_spark' -> 'void-spark'."""
+    return _re.sub(r"[^a-z0-9]+", "-", raw.strip().lower()).strip("-")[:30]
+
+
+def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None = None) -> bytes:
     e = html.escape
+    keep = keep or {}
     rows = ""
     with LOCK:
         items = sorted(LOGINS.items())
     for nick, v in items:
-        rows += (f"<div class=card><b>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>"
-                 f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'}<br>Password: saved, hidden</p>"
+        rows += (f"<div class=card><b style='font-size:19px'>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>"
+                 f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'} &middot; password saved, hidden</p>"
                  f"<form method=post action=/logins/delete><input type=hidden name=csrf value={csrf}>"
-                 f"<input type=hidden name=nick value={e(nick)}><button class=no>Delete this login</button></form></div>")
+                 f"<input type=hidden name=nick value={e(nick)}><button class=no>Delete {e(nick)}</button></form></div>")
+    count = f"{len(items)} saved login{'s' if len(items) != 1 else ''}"
     if not rows:
-        rows = "<p class=muted>No saved logins yet.</p>"
+        rows = "<p class=muted>Nothing saved yet. Add your first one below.</p>"
+    note = ""
+    if msg:
+        note = (f"<div class=card style='border-color:var(--{'ok' if ok else 'no'});border-width:2px'><b style='color:var(--{'ok' if ok else 'no'})'>"
+                f"{'Done' if ok else 'Not saved'}</b><br>{e(msg)}</div>")
+    v = lambda k: e(keep.get(k, ""))
     return page(
-        "<header class=top><h2>Saved logins</h2></header><p><a href=/>Back to approvals</a></p>"
-        + (f"<div class=bar>{e(msg)}</div>" if msg else "")
-        + "<p class=muted>For Claude's look-only browser. Passwords stay on hal9000 and are never shown again. "
-          "To change one, add it again with the same nickname.</p>" + rows
-        + f"<div class=card><b>Add or replace a login</b><form method=post action=/logins/save autocomplete=off>"
+        "<header class=top><h2>Saved logins</h2></header>"
+        "<p><a href=/ style='font-size:17px'>&larr; Back to approvals</a></p>" + note
+        + f"<h3>{count}</h3>" + rows
+        + f"<h3>Add or replace a login</h3><div class=card><form method=post action=/logins/save autocomplete=off>"
           f"<input type=hidden name=csrf value={csrf}>"
-          "<input name=nick placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
-          "<input name=addr placeholder='Address, e.g. http://192.168.1.111:8085' autocapitalize=none required>"
-          "<input name=user placeholder='Username (leave empty if the site only asks for a password)' autocapitalize=none>"
+          f"<input name=nick value='{v('nick')}' placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
+          f"<input name=addr value='{v('addr')}' placeholder='Address, e.g. 192.168.1.111:8085' autocapitalize=none required>"
+          f"<input name=user value='{v('user')}' placeholder='Username (empty if the site only asks for a password)' autocapitalize=none>"
           "<input name=pw type=password placeholder='Password' required>"
-          "<button class=ok>Save login</button></form></div>")
+          "<button class=ok>Save login</button></form>"
+          "<p class=muted>The nickname is what Claude uses. Using the same nickname again replaces that login. "
+          "Passwords are never shown again.</p></div>")
 
 
-def save_login_form(d: dict) -> str:
-    nick = d.get("nick", "").strip().lower()
+def save_login_form(d: dict):
+    """Returns (ok, message)."""
+    nick = clean_nick(d.get("nick", ""))
     origin = normalize_origin(d.get("addr", ""))
     pw = d.get("pw", "")
-    if not NICK_RE.match(nick):
-        return "Nickname: use 1 to 30 letters, numbers or dashes."
-    if not origin:
-        return "Address must look like http://192.168.1.111:8085"
-    if not pw or len(pw) > 200 or len(d.get("user", "")) > 200:
-        return "Enter a password (up to 200 characters)."
+    why = None
+    if not nick:
+        why = "Give it a nickname, like voidspark."
+    elif not origin:
+        why = "That address didn't look right. Use something like 192.168.1.111:8085"
+    elif not pw or len(pw) > 200 or len(d.get("user", "")) > 200:
+        why = "Enter a password (up to 200 characters)."
+    if why:
+        audit("login_save_refused", reason=why)
+        return False, why
     with LOCK:
-        if nick not in LOGINS and len(LOGINS) >= 50:
-            return "Too many saved logins."
+        if nick not in LOGINS and len(LOGINS) >= 1000:  # only a runaway-script guard; the list itself is never cut
+            return False, "Too many saved logins. Delete one first."
+        replaced = nick in LOGINS
         LOGINS[nick] = {"origin": origin, "user": d.get("user", "").strip(), "password": pw}
-        audit("login_saved", nick=nick, origin=origin)
+        audit("login_saved", nick=nick, origin=origin, replaced=replaced)
         save_logins()
-    return f"Saved {nick}."
+    return True, f"{'Replaced' if replaced else 'Saved'} \"{nick}\" for {origin}."
 
 
 def render_main(csrf: str) -> bytes:
@@ -533,7 +555,11 @@ def render_main(csrf: str) -> bytes:
                 f"<details class='card muted'><summary>{e(tag)}: {e(title)}</summary>"
                 f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
                 f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
-    parts.append("<p><a href=/logins>Saved logins for the browser</a></p>")
+    with LOCK:
+        n_logins = len(LOGINS)
+    parts.append(f"<a href=/logins style='text-decoration:none'><div class=card style='display:flex;justify-content:space-between;align-items:center;gap:12px;color:inherit'>"
+                 f"<span><b>Saved logins</b><br><span class=muted>For Claude's browser &middot; {n_logins} saved</span></span>"
+                 f"<span class=ok style='padding:10px 16px;border-radius:12px;font-weight:600'>Open</span></div></a>")
     parts.append(PUSH_BOX)
     parts.append(dock)
     parts.insert(0, head.replace("{BAR}", bar))
@@ -699,7 +725,8 @@ class UI(BaseHTTPRequestHandler):
         if not sid or not hmac.compare_digest(d.get("csrf", ""), SESSIONS[sid]):
             return self._login_page("Please sign in again.")
         if self.path == "/logins/save":
-            return self._html(render_logins(SESSIONS[sid], save_login_form(d)))
+            good, msg = save_login_form(d)
+            return self._html(render_logins(SESSIONS[sid], msg, good, None if good else {k: d.get(k, "") for k in ("nick", "addr", "user")}))
         if self.path == "/logins/delete":
             with LOCK:
                 if LOGINS.pop(d.get("nick", ""), None) is not None:
