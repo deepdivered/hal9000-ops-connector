@@ -391,6 +391,91 @@ e.waitUntil(clients.matchAll({type:'window'}).then(l=>l.length?l[0].focus():clie
 """
 
 
+
+# ---- saved logins for the look-only browser -------------------------------------------------
+# Typed on the phone page (behind the PIN) and kept in DATA_DIR/logins.json (mode 600). A password is
+# never shown back on any page and never goes in the audit log; the connector fetches one only at the
+# moment it signs in to that exact address.
+import re as _re
+from urllib.parse import urlsplit as _urlsplit
+
+LOGINS: dict = {}
+NICK_RE = _re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
+
+
+def load_logins():
+    try:
+        with open(os.path.join(DATA_DIR, "logins.json")) as f:
+            LOGINS.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+def save_logins():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = os.path.join(DATA_DIR, "logins.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(LOGINS, f)
+    os.replace(tmp, os.path.join(DATA_DIR, "logins.json"))
+
+
+def normalize_origin(addr: str):
+    """'http://192.168.1.111:8085/anything' -> 'http://192.168.1.111:8085', or None if unusable."""
+    try:
+        u = _urlsplit(addr.strip())
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+            return None
+        return f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
+    except ValueError:
+        return None
+
+
+def render_logins(csrf: str, msg: str = "") -> bytes:
+    e = html.escape
+    rows = ""
+    with LOCK:
+        items = sorted(LOGINS.items())
+    for nick, v in items:
+        rows += (f"<div class=card><b>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>"
+                 f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'}<br>Password: saved, hidden</p>"
+                 f"<form method=post action=/logins/delete><input type=hidden name=csrf value={csrf}>"
+                 f"<input type=hidden name=nick value={e(nick)}><button class=no>Delete this login</button></form></div>")
+    if not rows:
+        rows = "<p class=muted>No saved logins yet.</p>"
+    return page(
+        "<header class=top><h2>Saved logins</h2></header><p><a href=/>Back to approvals</a></p>"
+        + (f"<div class=bar>{e(msg)}</div>" if msg else "")
+        + "<p class=muted>For Claude's look-only browser. Passwords stay on hal9000 and are never shown again. "
+          "To change one, add it again with the same nickname.</p>" + rows
+        + f"<div class=card><b>Add or replace a login</b><form method=post action=/logins/save autocomplete=off>"
+          f"<input type=hidden name=csrf value={csrf}>"
+          "<input name=nick placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
+          "<input name=addr placeholder='Address, e.g. http://192.168.1.111:8085' autocapitalize=none required>"
+          "<input name=user placeholder='Username (leave empty if the site only asks for a password)' autocapitalize=none>"
+          "<input name=pw type=password placeholder='Password' required>"
+          "<button class=ok>Save login</button></form></div>")
+
+
+def save_login_form(d: dict) -> str:
+    nick = d.get("nick", "").strip().lower()
+    origin = normalize_origin(d.get("addr", ""))
+    pw = d.get("pw", "")
+    if not NICK_RE.match(nick):
+        return "Nickname: use 1 to 30 letters, numbers or dashes."
+    if not origin:
+        return "Address must look like http://192.168.1.111:8085"
+    if not pw or len(pw) > 200 or len(d.get("user", "")) > 200:
+        return "Enter a password (up to 200 characters)."
+    with LOCK:
+        if nick not in LOGINS and len(LOGINS) >= 50:
+            return "Too many saved logins."
+        LOGINS[nick] = {"origin": origin, "user": d.get("user", "").strip(), "password": pw}
+        audit("login_saved", nick=nick, origin=origin)
+        save_logins()
+    return f"Saved {nick}."
+
+
 def render_main(csrf: str) -> bytes:
     with LOCK:
         expire_old()
@@ -448,6 +533,7 @@ def render_main(csrf: str) -> bytes:
                 f"<details class='card muted'><summary>{e(tag)}: {e(title)}</summary>"
                 f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
                 f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
+    parts.append("<p><a href=/logins>Saved logins for the browser</a></p>")
     parts.append(PUSH_BOX)
     parts.append(dock)
     parts.insert(0, head.replace("{BAR}", bar))
@@ -533,6 +619,14 @@ class Internal(BaseHTTPRequestHandler):
         if not self._auth(): return self._send(401, {"error": "no"})
         p = self.path.strip("/").split("/")
         if len(p) == 3 and p[:2] == ["api", "requests"]: return self._send(*api_get(p[2]))
+        if p == ["api", "logins"]:
+            with LOCK:
+                return self._send(200, {k: {"origin": v["origin"], "has_user": bool(v.get("user"))} for k, v in LOGINS.items()})
+        if len(p) == 3 and p[:2] == ["api", "logins"]:
+            with LOCK:
+                v = LOGINS.get(p[2])
+                if v: audit("login_used", nick=p[2])
+            return self._send(200, v) if v else self._send(404, {"error": "no such saved login"})
         self._send(404, {"error": "no"})
 
 
@@ -572,6 +666,7 @@ class UI(BaseHTTPRequestHandler):
             if not sid: return self._html(b"sign in first", 401)
             return self._html(vapid_public().encode())
         if not sid: return self._login_page()
+        if path == "/logins": return self._html(render_logins(SESSIONS[sid]))
         self._html(render_main(SESSIONS[sid]))
 
     def do_POST(self):
@@ -603,6 +698,13 @@ class UI(BaseHTTPRequestHandler):
         sid = self._sid()
         if not sid or not hmac.compare_digest(d.get("csrf", ""), SESSIONS[sid]):
             return self._login_page("Please sign in again.")
+        if self.path == "/logins/save":
+            return self._html(render_logins(SESSIONS[sid], save_login_form(d)))
+        if self.path == "/logins/delete":
+            with LOCK:
+                if LOGINS.pop(d.get("nick", ""), None) is not None:
+                    audit("login_deleted", nick=d.get("nick", "")); save_logins()
+            return self._html(render_logins(SESSIONS[sid], "Deleted."))
         if self.path == "/auto-on":
             now = time.time()
             FAILS[:] = [t for t in FAILS if now - t < 300]
@@ -662,6 +764,7 @@ def main():
     if min(len(SIGNING_SECRET), len(INTERNAL_TOKEN)) < 32 or len(APPROVE_PIN) < 6:
         sys.exit("Need SIGNING_SECRET and INTERNAL_TOKEN (32+ chars) and APPROVE_PIN (6+ chars).")
     load()
+    load_logins()
     ip, up = int(os.environ.get("INTERNAL_PORT", "8080")), int(os.environ.get("UI_PORT", "8081"))
     threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", ip), Internal).serve_forever, daemon=True).start()
     print(f"approver: internal :{ip}, phone page :{up}", flush=True)

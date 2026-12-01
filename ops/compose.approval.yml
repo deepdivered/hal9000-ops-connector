@@ -82,8 +82,9 @@ services:
   browser:
     image: chromedp/headless-shell:159.0.8154.34
     restart: unless-stopped
-    command: ["--no-sandbox", "--disable-gpu", "--no-first-run", "--user-data-dir=/tmp/profile",
-              "--remote-debugging-address=0.0.0.0", "--remote-debugging-port=9222"]
+    # The image's own entrypoint already starts Chrome with --no-sandbox and the debugging port
+    # (9223, forwarded to 9222). Repeating those flags here makes Chrome refuse to start.
+    command: ["--disable-gpu", "--no-first-run", "--user-data-dir=/tmp/profile"]
     user: "10001:10001"
     read_only: true
     tmpfs: ["/tmp:size=256m,mode=1777"]

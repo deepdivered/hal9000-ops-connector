@@ -1,8 +1,14 @@
 """Look-only browser tools: open a page in headless Chrome and report what is there.
 
 The browser is a separate container (`browser`) that only this connector can reach.
-Nothing here clicks, types, downloads files or keeps a login: every look uses a
+Nothing here clicks, downloads files or keeps a login: every look uses a
 fresh private browser context that is thrown away afterwards.
+
+Saved logins (`browse_as`): Ed saves a nickname, an exact address, a username and a password on the
+approvals phone page. Claude only ever names the nickname. This module fetches the secret from the approver
+at the moment of use and types it into that exact address and nowhere else (never after a redirect to another
+origin, never on an internet site). After the sign-in the browser is look-only: it sends no request
+except page loads (GET/HEAD). The password is blanked out of everything handed back.
 
 Settings (environment variables):
   BROWSER_CDP     Chrome's debugging address, default http://browser:9222
@@ -18,7 +24,7 @@ import ipaddress
 import json
 import os
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 import httpx
 import websockets
@@ -34,6 +40,9 @@ MAX_EVENTS = 60
 ALWAYS_BLOCK_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10", "0.0.0.0/8", "172.16.0.0/12")]
 ALWAYS_BLOCK_PORTS = {22, 2375, 2376, 9222}
+
+APPROVER = os.environ.get("APPROVER_URL", "").rstrip("/")
+INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "")
 
 _lock = asyncio.Semaphore(1)  # one page at a time
 
@@ -92,6 +101,40 @@ def check_url(url: str) -> None:
             raise BrowseError(f"{ip} is on the internet, and internet pages are switched off")
 
 
+def _origin_of(url: str) -> str:
+    u = urlsplit(url)
+    port = u.port if u.port and not ((u.scheme == "http" and u.port == 80) or (u.scheme == "https" and u.port == 443)) else None
+    return f"{u.scheme}://{(u.hostname or '').lower()}" + (f":{port}" if port else "")
+
+
+async def _approver(path: str):
+    if not APPROVER:
+        raise BrowseError("saved logins are not set up on this server")
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(f"{APPROVER}{path}", headers={"authorization": f"Bearer {INTERNAL_TOKEN}"})
+    except httpx.HTTPError:
+        raise BrowseError("cannot reach the approvals service")
+    return r
+
+
+async def list_logins() -> dict:
+    r = await _approver("/api/logins")
+    return r.json() if r.status_code == 200 else {}
+
+
+async def get_login(nick: str) -> dict:
+    r = await _approver(f"/api/logins/{quote(nick, safe='')}")
+    if r.status_code != 200:
+        raise BrowseError(f"there is no saved login called {nick!r}. Ed adds one on the approvals page under 'Saved logins'")
+    v = r.json()
+    origin = _origin_of(v["origin"])
+    for ip in _addresses(urlsplit(origin).hostname):
+        if not (ip.is_private or ip.is_loopback):
+            raise BrowseError("saved logins only work on addresses inside the home network, never on the internet")
+    return {"origin": origin, "user": v.get("user") or "", "password": v.get("password") or ""}
+
+
 async def _ws_url() -> str:
     """Chrome refuses a debugging request whose Host is a name, so connect by IP."""
     base = urlsplit(CDP)
@@ -106,6 +149,9 @@ class _Session:
 
     def __init__(self, ws):
         self.ws, self.n, self.waiting, self.events = ws, 0, {}, []
+        self.origin = None        # saved-login address; None = no login in use
+        self.cred = None          # (user, password) for that address
+        self.login_phase = False  # True only while signing in: a POST to the saved address is allowed
         self.reader = asyncio.create_task(self._read())
 
     async def _read(self):
@@ -117,15 +163,34 @@ class _Session:
                 self.events.append(msg)
                 if msg.get("method") == "Fetch.requestPaused":
                     asyncio.create_task(self._gate(msg))
+                elif msg.get("method") == "Fetch.authRequired":
+                    asyncio.create_task(self._auth(msg))
 
     async def _gate(self, msg):
         p = msg["params"]
         try:
             check_url(p["request"]["url"])
+            if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin:
+                # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
+                if not (self.login_phase and _origin_of(p["request"]["url"]) == self.origin):
+                    raise BrowseError("signed-in pages are look-only; this request would send data")
             await self.send("Fetch.continueRequest", {"requestId": p["requestId"]}, session=msg.get("sessionId"))
         except BrowseError as e:
             self.events.append({"blocked": f"{p['request']['url'][:200]}: {e}"})
             await self.send("Fetch.failRequest", {"requestId": p["requestId"], "errorReason": "BlockedByClient"}, session=msg.get("sessionId"))
+        except Exception:
+            pass
+
+    async def _auth(self, msg):
+        """A browser sign-in pop-up (HTTP basic auth): answer it only for the saved address."""
+        p, sid = msg["params"], msg.get("sessionId")
+        ok = bool(self.cred and self.origin and _origin_of(p["request"]["url"]) == self.origin
+                  and p.get("authChallenge", {}).get("source") == "Server" and not getattr(self, "_answered", 0) > 1)
+        self._answered = getattr(self, "_answered", 0) + 1
+        resp = ({"response": "ProvideCredentials", "username": self.cred[0], "password": self.cred[1]} if ok
+                else {"response": "CancelAuth"})
+        try:
+            await self.send("Fetch.continueWithAuth", {"requestId": p["requestId"], "authChallengeResponse": resp}, sid)
         except Exception:
             pass
 
@@ -143,7 +208,7 @@ class _Session:
         return reply.get("result", {})
 
 
-async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800):
+async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800, login: dict | None = None):
     """Open `url`, return (session, page-session-id, context-id). Caller must call `close`."""
     check_url(url)
     ws = await websockets.connect(await _ws_url(), max_size=32 * 1024 * 1024, open_timeout=10)
@@ -153,19 +218,77 @@ async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800
         target = (await s.send("Target.createTarget", {"url": "about:blank", "browserContextId": ctx}))["targetId"]
         sid = (await s.send("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
         for m, p in (("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("Network.enable", {}),
-                     ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
+                     ("Fetch.enable", {"patterns": [{"urlPattern": "*"}], "handleAuthRequests": True}),
                      ("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})):
             await s.send(m, p, sid)
-        await s.send("Page.navigate", {"url": url}, sid)
-        for _ in range(int(TIME_LIMIT * 5)):
-            await asyncio.sleep(0.2)
-            if any(e.get("method") == "Page.loadEventFired" for e in s.events):
-                break
+        if login:
+            s.origin, s.cred = login["origin"], (login["user"], login["password"])
+            s.login_status = "basic-auth pop-up answered if one appeared"
+        await _goto(s, sid, url)
+        if login:
+            await _sign_in(s, sid, login, url)
         await asyncio.sleep(max(0.0, min(wait, 10.0)))
         return s, sid, ctx
     except BaseException:
         await close(s, None)
         raise
+
+
+async def _goto(s: _Session, sid: str, url: str) -> None:
+    s.events[:] = [e for e in s.events if e.get("method") != "Page.loadEventFired"]
+    await s.send("Page.navigate", {"url": url}, sid)
+    for _ in range(int(TIME_LIMIT * 5)):
+        await asyncio.sleep(0.2)
+        if any(e.get("method") == "Page.loadEventFired" for e in s.events):
+            return
+
+
+_FIND = """(() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !e.disabled; };
+  const pw = [...document.querySelectorAll('input[type=password]')].filter(vis)[0];
+  if (!pw) return {found: false, origin: location.origin};
+  const scope = pw.form || document;
+  const ins = [...scope.querySelectorAll('input')].filter(e => vis(e) && ['text', 'email', 'tel', ''].includes((e.getAttribute('type') || '').toLowerCase()));
+  const user = ins.filter(e => (pw.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING))
+                  .pop() || ins[0] || null;
+  window.__pw = pw; window.__user = user;
+  return {found: true, hasUser: !!user, origin: location.origin};
+})()"""
+
+
+async def _sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
+    """If the page shows a password box at the saved address, type the saved login into it and submit."""
+    async def ev(expr):
+        return (await s.send("Runtime.evaluate", {"expression": expr, "returnByValue": True}, sid))["result"].get("value")
+
+    found = await ev(_FIND)
+    if not found or not found.get("found"):
+        s.login_status = "no password box was showing, so nothing was typed (basic-auth pop-up answered if one appeared)"
+        return
+    if _origin_of(found["origin"]) != login["origin"]:
+        s.login_status = "the page is not at the saved address, so nothing was typed"
+        return
+    if found.get("hasUser") and login["user"]:
+        await ev("window.__user.focus(); window.__user.select && window.__user.select(); true")
+        await s.send("Input.insertText", {"text": login["user"]}, sid)
+    await ev("window.__pw.focus(); true")
+    await s.send("Input.insertText", {"text": login["password"]}, sid)
+    s.login_phase = True  # the sign-in form may send its data, to the saved address only, until it settles
+    for t in ("keyDown", "keyUp"):
+        await s.send("Input.dispatchKeyEvent", {"type": t, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+                                                "text": "\r" if t == "keyDown" else ""}, sid)
+    s.events[:] = [e for e in s.events if e.get("method") != "Page.loadEventFired"]
+    for _ in range(40):  # up to 8 s for the sign-in to finish
+        await asyncio.sleep(0.2)
+        if any(e.get("method") in ("Page.loadEventFired", "Page.frameNavigated") for e in s.events):
+            break
+    await asyncio.sleep(1.0)
+    s.login_phase = False
+    if _origin_of((await ev("location.href")) or "") == login["origin"]:
+        await _goto(s, sid, target)  # land on the page that was asked for
+    again = await ev(_FIND)
+    s.login_status = ("signed in" if not (again and again.get("found")) else "a password box is still showing, so the sign-in may have failed (wrong password?)")
 
 
 async def close(s: _Session, ctx) -> None:
@@ -179,18 +302,28 @@ async def close(s: _Session, ctx) -> None:
 
 
 async def run(url: str, what: str, **kw):
+    login = kw.pop("login", None)
     async with _lock:
         try:
             async with asyncio.timeout(TIME_LIMIT + 15):
-                s, sid, ctx = await look(url, kw.get("wait", 2.0), kw.get("width", 1280), kw.get("height", 800))
+                s, sid, ctx = await look(url, kw.get("wait", 2.0), kw.get("width", 1280), kw.get("height", 800), login)
                 try:
-                    return await _collect(s, sid, what, kw)
+                    return _redact(await _collect(s, sid, what, kw), login)
                 finally:
                     await close(s, ctx)
         except TimeoutError:
             raise BrowseError("the page took too long")
         except (OSError, websockets.WebSocketException, httpx.HTTPError) as e:
             raise BrowseError(f"cannot reach the browser container ({type(e).__name__})")
+
+
+def _redact(result, login):
+    """Blank the saved password out of everything handed back to Claude."""
+    info, png = result
+    pw = login["password"] if login else ""
+    if pw:
+        info = json.loads(json.dumps(info).replace(json.dumps(pw)[1:-1], "[hidden]"))
+    return info, png
 
 
 def _summary(s: _Session) -> dict:
@@ -220,6 +353,8 @@ async def _collect(s: _Session, sid: str, what: str, kw: dict):
     except BrowseError as e:
         raise BrowseError(f"the page ended up somewhere blocked: {e}")
     base = {"url": final, "title": title}
+    if s.origin:
+        base["login"] = getattr(s, "login_status", "")
     if what == "screenshot":
         shot = await s.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": bool(kw.get("full_page"))}, sid)
         return base, base64.b64decode(shot["data"])
