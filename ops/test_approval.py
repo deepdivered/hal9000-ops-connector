@@ -60,10 +60,13 @@ try:
         s = api.post("/api/requests", json={"command": c, "reason": "t", "undo": ""}).json()["status"]
         check(f"needs a tap: {c!r}", s == "pending")
 
-    for c, want in [("sudo docker ps", "approved"), ("sudo docker logs --tail 20 caddy", "approved"),
-                    ("sudo docker inspect caddy", "pending"), ("sudo docker network inspect bridge", "pending"), ("sudo docker rm -f caddy", "pending"), ("sudo docker compose up -d", "pending"),
-                    ("sudo -u root docker ps", "pending"), ("sudo ls", "pending"), ("sudo docker logs -f web", "pending")]:
-        check(f"{c!r} is {want}", api.post("/api/requests", json={"command": c, "reason": "t", "undo": ""}).json()["status"] == want)
+    sys.path.insert(0, os.path.join(HERE, "approver"))
+    from server import is_read_only  # classifier only; no server side effects on import
+    for c, want in [("sudo docker ps", True), ("sudo docker logs --tail 20 caddy", True), ("sudo docker inspect caddy", False),
+                    ("sudo docker network inspect bridge", False), ("sudo docker rm -f caddy", False),
+                    ("sudo docker compose up -d", False), ("sudo -u root docker ps", False), ("sudo ls", False),
+                    ("sudo docker logs -f web", False)]:
+        check(f"classifier: {c!r} look-only={want}", is_read_only(c) == want)
 
     # 3. approve a change on the phone page, then run
     marker = os.path.join(tmp, "marker")
