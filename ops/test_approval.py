@@ -60,6 +60,11 @@ try:
         s = api.post("/api/requests", json={"command": c, "reason": "t", "undo": ""}).json()["status"]
         check(f"needs a tap: {c!r}", s == "pending")
 
+    for c, want in [("sudo docker ps", "approved"), ("sudo docker logs --tail 20 caddy", "approved"),
+                    ("sudo docker inspect caddy", "pending"), ("sudo docker network inspect bridge", "pending"), ("sudo docker rm -f caddy", "pending"), ("sudo docker compose up -d", "pending"),
+                    ("sudo -u root docker ps", "pending"), ("sudo ls", "pending"), ("sudo docker logs -f web", "pending")]:
+        check(f"{c!r} is {want}", api.post("/api/requests", json={"command": c, "reason": "t", "undo": ""}).json()["status"] == want)
+
     # 3. approve a change on the phone page, then run
     marker = os.path.join(tmp, "marker")
     cmd = f"touch {marker} && echo done"
