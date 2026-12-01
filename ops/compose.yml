@@ -1,0 +1,80 @@
+# hal9000 Ops Connector, Step 2 (read-only).
+# Paste into Portainer as a new stack. Set these in the stack's "Environment variables":
+#   TS_AUTHKEY   single-use Tailscale key (expires in 1 day)
+#   SECRET_PATH  random string, at least 32 characters (the secret part of the connector URL)
+#   TS_DOMAIN    full Funnel hostname, e.g. hal9000-ops.tailf9328.ts.net
+# Optional: OPS_IMAGE (default below).
+#
+# Three containers:
+#   docker-proxy  looks at Docker through a filter that only allows reading
+#   ops-connector our code; never sees the Docker socket
+#   tailscale     gives the connector a public HTTPS address (Funnel)
+
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      VOLUMES: "1"
+      INFO: "1"
+      SYSTEM: "1"      # only so /system/df (disk use) works
+      POST: "0"        # no changes of any kind
+      EXEC: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      SWARM: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      PLUGINS: "0"
+      AUTH: "0"
+      DISTRIBUTION: "0"
+      SESSION: "0"
+      NODES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [back]
+    security_opt: ["no-new-privileges:true"]
+
+  ops-connector:
+    image: ${OPS_IMAGE:-ghcr.io/deepdivered/hal9000-ops-connector:latest}
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: ${TS_DOMAIN}
+      SECRET_PATH: ${SECRET_PATH}
+      DOCKER_API: http://docker-proxy:2375
+    depends_on: [docker-proxy]
+    networks: [front, back]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  tailscale:
+    image: tailscale/tailscale:v1.80.2
+    restart: unless-stopped
+    hostname: hal9000-ops
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: hal9000-ops
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on: [ops-connector]
+    networks: [front]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  tailscale-state:
+
+networks:
+  front: {}
+  back:
+    internal: true   # the proxy has no route to the internet
