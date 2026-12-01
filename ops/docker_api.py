@@ -12,7 +12,7 @@ import httpx
 BASE = os.environ.get("DOCKER_API", "http://docker-proxy:2375")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 SECRET_KEY_RE = re.compile(
-    r"(pass|secret|token|key|auth|cred|cookie|session|private|salt|dsn|url|uri|conn)", re.I
+    r"(pass|pin|secret|token|key|auth|cred|cookie|session|private|salt|dsn|url|uri|conn|vapid)", re.I
 )
 MAX_LOG_LINES = 500
 MAX_LOG_CHARS = 60_000
