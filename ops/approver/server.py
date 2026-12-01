@@ -1,0 +1,351 @@
+"""hal9000 approval service.
+
+Holds the queue of shell commands Claude wants to run. Only this service can sign
+"approved" for a command. The signature covers the exact command text, so the host
+runner will run that text and nothing else.
+
+Two listeners:
+  INTERNAL (port 8080, private network only): the connector files requests and reads status.
+  UI       (port 8081, reachable only over Tailscale): Ed's phone page to approve or deny.
+
+Settings (environment variables):
+  SIGNING_SECRET   shared with the host runner (long random string)       required
+  INTERNAL_TOKEN   bearer token the connector uses on the internal port   required
+  APPROVE_PIN      PIN typed on the phone page                            required
+  PROTECTED        comma list of names that get a warning (default: caddy,ubooquity-companion,Ubooquity)
+  APPROVAL_TTL     seconds an approval stays usable (default 600)
+  DATA_DIR         where state and the audit log live (default /data)
+"""
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import secrets
+import shlex
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SIGNING_SECRET = os.environ.get("SIGNING_SECRET", "")
+INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "")
+APPROVE_PIN = os.environ.get("APPROVE_PIN", "")
+PROTECTED = [p.strip() for p in os.environ.get("PROTECTED", "caddy,ubooquity-companion,Ubooquity").split(",") if p.strip()]
+TTL = int(os.environ.get("APPROVAL_TTL", "600"))
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+MAX_CMD, MAX_REASON, MAX_UNDO, MAX_OPEN = 4000, 500, 1000, 20
+
+LOCK = threading.Lock()
+REQS: dict[str, dict] = {}
+STATE = {"killed": False}
+SESSIONS: dict[str, str] = {}  # session cookie -> csrf token
+FAILS: list[float] = []
+
+
+# ---------- helpers ----------
+def audit(event: str, **kw):
+    rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **kw}
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(os.path.join(DATA_DIR, "audit.jsonl"), "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def save():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = os.path.join(DATA_DIR, "state.tmp")
+    with open(tmp, "w") as f:
+        json.dump({"reqs": REQS, "state": STATE}, f)
+    os.replace(tmp, os.path.join(DATA_DIR, "state.json"))
+
+
+def load():
+    try:
+        with open(os.path.join(DATA_DIR, "state.json")) as f:
+            d = json.load(f)
+        REQS.update(d.get("reqs", {}))
+        STATE.update(d.get("state", {}))
+    except (OSError, ValueError):
+        pass
+
+
+def sign(req_id: str, expires: int, command: str) -> str:
+    msg = f"{req_id}\n{expires}\n{command}".encode()
+    return hmac.new(SIGNING_SECRET.encode(), msg, hashlib.sha256).hexdigest()
+
+
+# ---------- read-only classifier (these run without a tap) ----------
+META = re.compile(r"[;|&$`<>(){}\\\n\r*?~!#\[\]'\"]")
+PLAIN_READ = {"ls", "df", "du", "free", "uptime", "uname", "whoami", "id", "date", "hostname", "ps",
+              "cat", "head", "tail", "wc", "stat", "pwd", "lsblk", "ss"}
+DOCKER_READ = {("ps",), ("images",), ("inspect",), ("logs",), ("stats",), ("version",), ("info",),
+               ("system", "df"), ("network", "ls"), ("network", "inspect"), ("volume", "ls"),
+               ("volume", "inspect"), ("compose", "ls"), ("top",)}
+
+
+def is_read_only(command: str) -> bool:
+    if len(command) > 500 or META.search(command):
+        return False
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    if not argv:
+        return False
+    cmd, rest = argv[0], argv[1:]
+    if cmd in PLAIN_READ:
+        return True
+    if cmd == "docker":
+        key1, key2 = tuple(rest[:1]), tuple(rest[:2])
+        if key1 in DOCKER_READ or key2 in DOCKER_READ:
+            return not any(a in ("-f", "--follow") for a in rest)  # no endless streams
+        return False
+    if cmd == "systemctl" and rest[:1] in (["status"], ["is-active"], ["list-units"]):
+        return True
+    if cmd == "journalctl":
+        return "--follow" not in rest and "-f" not in rest
+    return False
+
+
+def warnings_for(command: str, undo: str) -> list[str]:
+    w = []
+    if "sudo" in command or command.startswith("su "):
+        w.append("Uses sudo (root).")
+    for name in PROTECTED:
+        if re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", command):
+            w.append(f"Touches protected item: {name}")
+    if any(ord(c) > 126 for c in command):
+        w.append("Contains unusual (non-English-keyboard) characters. Read it carefully.")
+    if "\n" in command:
+        w.append("Several lines.")
+    if re.search(r"\brm\b|\brmi\b|prune|\bdd\b|mkfs|--force|-f\b", command):
+        w.append("Looks destructive.")
+    if not undo.strip() or undo.strip().lower().startswith("no undo"):
+        w.append("No undo path given.")
+    return w
+
+
+def expire_old():
+    now = time.time()
+    for r in REQS.values():
+        if r["status"] == "pending" and now - r["created"] > TTL:
+            r["status"] = "expired"
+        if r["status"] == "approved" and now > r["expires"]:
+            r["status"] = "expired"
+
+
+# ---------- internal API ----------
+def api_create(body: dict):
+    cmd = str(body.get("command", ""))
+    reason = str(body.get("reason", ""))[:MAX_REASON]
+    undo = str(body.get("undo", ""))[:MAX_UNDO]
+    if not cmd.strip() or len(cmd) > MAX_CMD:
+        return 400, {"error": "command missing or too long"}
+    with LOCK:
+        if STATE["killed"]:
+            return 503, {"error": "kill switch is on"}
+        expire_old()
+        if sum(1 for r in REQS.values() if r["status"] == "pending") >= MAX_OPEN:
+            return 429, {"error": "too many pending requests"}
+        rid = secrets.token_hex(8)
+        r = {"id": rid, "command": cmd, "reason": reason, "undo": undo, "created": time.time(),
+             "status": "pending", "auto": False, "warnings": warnings_for(cmd, undo)}
+        if is_read_only(cmd):
+            r.update(status="approved", auto=True, expires=int(time.time()) + TTL)
+            r["token"] = sign(rid, r["expires"], cmd)
+        REQS[rid] = r
+        audit("requested", id=rid, command=cmd, reason=reason, undo=undo, auto=r["auto"])
+        save()
+        return 200, {"id": rid, "status": r["status"]}
+
+
+def api_get(rid: str):
+    with LOCK:
+        expire_old()
+        r = REQS.get(rid)
+        if not r:
+            return 404, {"error": "unknown id"}
+        out = {"id": rid, "status": r["status"]}
+        if r["status"] == "approved":
+            out.update(command=r["command"], expires=r["expires"], token=r["token"])
+        if r["status"] == "executed":
+            out["result"] = r.get("result")
+        return 200, out
+
+
+def api_result(rid: str, body: dict):
+    with LOCK:
+        r = REQS.get(rid)
+        if not r or r["status"] != "approved":
+            return 409, {"error": "not in approved state"}
+        res = {k: str(body.get(k, ""))[:20000] for k in ("stdout", "stderr")}
+        res["exit_code"] = body.get("exit_code")
+        r.update(status="executed", result=res)
+        r.pop("token", None)  # single use: never hand the token out again
+        audit("executed", id=rid, exit_code=res["exit_code"])
+        save()
+        return 200, {"ok": True}
+
+
+# ---------- phone page ----------
+CSS = """body{font:16px system-ui;margin:0;padding:16px;background:#f6f7f9;color:#161b22}
+main{max-width:640px;margin:0 auto}.card{background:#fff;border:1px solid #d9dee5;border-radius:10px;padding:14px;margin:12px 0}
+pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:10px;border-radius:6px;font-size:14px}
+button{font:inherit;padding:12px 18px;border-radius:8px;border:0;margin:4px 6px 0 0}.ok{background:#1a7f4b;color:#fff}
+.no{background:#b3261e;color:#fff}.kill{background:#161b22;color:#fff}.warn{background:#fbefd5;color:#7a4700;padding:6px 10px;border-radius:6px;margin:6px 0}
+.muted{color:#5a6472;font-size:14px}input{font:inherit;padding:10px;width:100%;box-sizing:border-box}"""
+
+
+def page(body: str) -> bytes:
+    return f"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>hal9000 approvals</title><style>{CSS}</style><main>{body}</main>".encode()
+
+
+def render_main(csrf: str) -> bytes:
+    with LOCK:
+        expire_old()
+        pend = [r for r in REQS.values() if r["status"] == "pending"]
+        recent = sorted((r for r in REQS.values() if r["status"] != "pending"), key=lambda r: -r["created"])[:8]
+        killed = STATE["killed"]
+    e = html.escape
+    parts = ["<h2>hal9000 approvals</h2>"]
+    if killed:
+        parts.append(f"<div class=card><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill><input type=hidden name=csrf value={csrf}><button class=ok>Turn kill switch off</button></form></div>")
+    if not pend:
+        parts.append("<p class=muted>Nothing waiting for you.</p>")
+    for r in sorted(pend, key=lambda r: r["created"]):
+        w = "".join(f"<div class=warn>{e(x)}</div>" for x in r["warnings"])
+        parts.append(
+            f"<div class=card><b>Run this exact command?</b><pre>{e(r['command'])}</pre>"
+            f"<p><b>Why:</b> {e(r['reason'] or '(none given)')}</p><p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{w}"
+            f"<form method=post action=/decide><input type=hidden name=csrf value={csrf}><input type=hidden name=id value={r['id']}>"
+            f"<button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></form></div>")
+    if recent:
+        parts.append("<h3>Recent</h3>")
+        for r in recent:
+            tag = "auto, look-only" if r["auto"] else r["status"]
+            parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code></div>")
+    if not killed:
+        parts.append(f"<form method=post action=/kill><input type=hidden name=csrf value={csrf}><button class=kill>Kill switch: refuse everything</button></form>")
+    return page("".join(parts))
+
+
+def form(data: bytes) -> dict:
+    from urllib.parse import parse_qsl
+    return dict(parse_qsl(data.decode("utf-8", "replace"), keep_blank_values=True))
+
+
+class Internal(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def _send(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def _auth(self) -> bool:
+        return hmac.compare_digest(self.headers.get("authorization", ""), f"Bearer {INTERNAL_TOKEN}")
+
+    def _body(self) -> dict:
+        n = min(int(self.headers.get("content-length") or 0), 20000)
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return {}
+
+    def do_POST(self):
+        if not self._auth(): return self._send(401, {"error": "no"})
+        p = self.path.strip("/").split("/")
+        if p == ["api", "requests"]: return self._send(*api_create(self._body()))
+        if len(p) == 4 and p[:2] == ["api", "requests"] and p[3] == "result":
+            return self._send(*api_result(p[2], self._body()))
+        self._send(404, {"error": "no"})
+
+    def do_GET(self):
+        if not self._auth(): return self._send(401, {"error": "no"})
+        p = self.path.strip("/").split("/")
+        if len(p) == 3 and p[:2] == ["api", "requests"]: return self._send(*api_get(p[2]))
+        self._send(404, {"error": "no"})
+
+
+class UI(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def _html(self, b: bytes, code=200, cookie=None):
+        self.send_response(code); self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("content-length", str(len(b))); self.send_header("cache-control", "no-store")
+        self.send_header("x-frame-options", "DENY")
+        if cookie: self.send_header("set-cookie", cookie)
+        self.end_headers(); self.wfile.write(b)
+
+    def _redirect(self):
+        self.send_response(303); self.send_header("location", "/"); self.end_headers()
+
+    def _sid(self):
+        for part in self.headers.get("cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "sid" and v in SESSIONS: return v
+        return None
+
+    def _login_page(self, msg=""):
+        self._html(page(f"<h2>hal9000 approvals</h2><p>{html.escape(msg)}</p><form method=post action=/login><input name=pin type=password inputmode=numeric placeholder=PIN autofocus><button class=ok>Sign in</button></form>"))
+
+    def do_GET(self):
+        sid = self._sid()
+        if not sid: return self._login_page()
+        self._html(render_main(SESSIONS[sid]))
+
+    def do_POST(self):
+        n = min(int(self.headers.get("content-length") or 0), 5000)
+        d = form(self.rfile.read(n))
+        if self.path == "/login":
+            now = time.time()
+            FAILS[:] = [t for t in FAILS if now - t < 300]
+            if len(FAILS) >= 5: return self._login_page("Too many tries. Wait 5 minutes.")
+            if hmac.compare_digest(d.get("pin", ""), APPROVE_PIN):
+                sid, csrf = secrets.token_hex(16), secrets.token_hex(16)
+                SESSIONS[sid] = csrf
+                audit("login")
+                self.send_response(303); self.send_header("location", "/")
+                self.send_header("set-cookie", f"sid={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"); self.end_headers()
+                return
+            FAILS.append(now); audit("login_failed")
+            return self._login_page("Wrong PIN.")
+        sid = self._sid()
+        if not sid or not hmac.compare_digest(d.get("csrf", ""), SESSIONS[sid]):
+            return self._login_page("Please sign in again.")
+        with LOCK:
+            if self.path == "/decide":
+                r = REQS.get(d.get("id", ""))
+                expire_old()
+                if r and r["status"] == "pending":
+                    if d.get("do") == "approve" and not STATE["killed"]:
+                        r.update(status="approved", expires=int(time.time()) + TTL)
+                        r["token"] = sign(r["id"], r["expires"], r["command"])
+                        audit("approved", id=r["id"], command=r["command"])
+                    else:
+                        r["status"] = "denied"; audit("denied", id=r["id"])
+                    save()
+            elif self.path == "/kill":
+                STATE["killed"] = True
+                for r in REQS.values():
+                    if r["status"] in ("pending", "approved"):
+                        r["status"] = "denied"; r.pop("token", None)
+                audit("kill_on"); save()
+            elif self.path == "/unkill":
+                STATE["killed"] = False; audit("kill_off"); save()
+        self._redirect()
+
+
+def main():
+    if min(len(SIGNING_SECRET), len(INTERNAL_TOKEN)) < 32 or len(APPROVE_PIN) < 6:
+        sys.exit("Need SIGNING_SECRET and INTERNAL_TOKEN (32+ chars) and APPROVE_PIN (6+ chars).")
+    load()
+    ip, up = int(os.environ.get("INTERNAL_PORT", "8080")), int(os.environ.get("UI_PORT", "8081"))
+    threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", ip), Internal).serve_forever, daemon=True).start()
+    print(f"approver: internal :{ip}, phone page :{up}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", up), UI).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -24,3 +24,10 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ops/approver
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/hal9000-ops-approver:latest
+            ghcr.io/${{ github.repository_owner }}/hal9000-ops-approver:${{ github.sha }}

@@ -1,0 +1,135 @@
+# hal9000 Ops Connector, Step 3: read-only tools PLUS shell commands with phone approval.
+# DO NOT deploy until the host setup in HOST_SETUP.md is done. Replaces the Step 2 stack.
+#
+# Set these in the Portainer stack's "Environment variables":
+#   TS_AUTHKEY          single-use Tailscale key for the connector (public Funnel address)
+#   TS_DOMAIN           e.g. hal9000-ops.tailf9328.ts.net
+#   SECRET_PATH         random string, 32+ characters (secret part of the connector URL)
+#   TS_AUTHKEY_APPROVE  second single-use Tailscale key, for the approval page
+#   SIGNING_SECRET      random string, 40+ characters (same value goes in /etc/claude-ops/secret on the host)
+#   INTERNAL_TOKEN      random string, 40+ characters
+#   APPROVE_PIN         6+ digit PIN for the phone page
+#   SSH_PRIVATE_KEY_B64, SSH_KNOWN_HOSTS   from HOST_SETUP.md
+#
+# Five containers:
+#   docker-proxy       looks at Docker through a filter that only allows reading
+#   ops-connector      our code; can ask for commands but cannot approve them
+#   approver           the only thing that can sign "approved"; holds the audit log and the kill switch
+#   tailscale          public HTTPS address for the connector (Funnel)
+#   tailscale-approve  private address for the approval page: your tailnet only, never public
+
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      VOLUMES: "1"
+      INFO: "1"
+      SYSTEM: "1"
+      POST: "0"
+      EXEC: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      SWARM: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      PLUGINS: "0"
+      AUTH: "0"
+      DISTRIBUTION: "0"
+      SESSION: "0"
+      NODES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [back]
+    security_opt: ["no-new-privileges:true"]
+
+  ops-connector:
+    image: ${OPS_IMAGE:-ghcr.io/deepdivered/hal9000-ops-connector:latest}
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: ${TS_DOMAIN}
+      SECRET_PATH: ${SECRET_PATH}
+      DOCKER_API: http://docker-proxy:2375
+      APPROVER_URL: http://approver:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      SSH_HOST: host.docker.internal
+      SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
+      SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: [docker-proxy, approver]
+    networks: [front, back, approve]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  approver:
+    image: ${APPROVER_IMAGE:-ghcr.io/deepdivered/hal9000-ops-approver:latest}
+    restart: unless-stopped
+    environment:
+      SIGNING_SECRET: ${SIGNING_SECRET}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      APPROVE_PIN: ${APPROVE_PIN}
+      PROTECTED: caddy,ubooquity-companion,Ubooquity
+    volumes:
+      - approver-data:/data
+    networks: [approve, ui]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  tailscale:
+    image: tailscale/tailscale:v1.80.2
+    restart: unless-stopped
+    hostname: hal9000-ops
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: hal9000-ops
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on: [ops-connector]
+    networks: [front]
+    security_opt: ["no-new-privileges:true"]
+
+  # No Funnel here: the phone page is on your tailnet only.
+  tailscale-approve:
+    image: tailscale/tailscale:v1.80.2
+    restart: unless-stopped
+    hostname: hal9000-approve
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_APPROVE}
+      TS_HOSTNAME: hal9000-approve
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://approver:8081"}}}}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-approve-state:/var/lib/tailscale
+    depends_on: [approver]
+    networks: [front, ui]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  tailscale-state:
+  tailscale-approve-state:
+  approver-data:
+
+networks:
+  front: {}
+  back:
+    internal: true    # the Docker proxy has no route to the internet
+  approve:
+    internal: true    # connector <-> approver only
+  ui:
+    internal: true    # approver <-> its tailscale container only
