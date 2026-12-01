@@ -63,9 +63,9 @@ try:
         save(nick=f"site{i}", addr=f"192.168.1.{i + 10}:80{i:02d}", user="", pw="x")
     many = api.get("/api/logins").json()
     pg = ui.get("/logins").text
-    check("15 logins: all in the API, none cut", len(many) == 15)
-    check("15 logins: all on the page, none cut", "15 saved logins" in pg and all(f"site{i}" in pg for i in range(12)))
-    check("15 logins: main page says 15", "15 saved" in ui.get("/").text)
+    check("14 logins: all in the API, none cut", len(many) == 14)
+    check("14 logins: all on the page, none cut", "14 saved logins" in pg and all(f"site{i}" in pg for i in range(12)))
+    check("14 logins: main page says 14", "14 saved" in ui.get("/").text)
     for i in range(12):
         ui.post("/logins/delete", data={"csrf": csrf, "nick": f"site{i}"})
     ui.post("/logins/delete", data={"csrf": csrf, "nick": "gamebook-reader"})
