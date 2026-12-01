@@ -392,7 +392,24 @@ PUSH_BOX = ("<div class=card id=pn hidden><b>Notifications</b><p class=muted>Get
             "command is waiting. It never shows the command.</p><button class=ok id=pnb>Turn on notifications</button>"
             "<span class=muted id=pnm></span></div>")
 # The page reloads itself every 5 seconds to show new requests, except while the notification prompt or a detail is open.
-PUSH_JS = """let busy=false;setInterval(()=>{if(!busy&&!document.querySelector('details[open]'))location.reload()},5000);
+PUSH_JS = """let busy=false,gone=0,ticking=false;
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+const bar=()=>{let b=document.getElementById('rc');if(!b){b=document.createElement('div');b.id='rc';b.textContent='Reconnecting\\u2026';
+b.style.cssText='position:fixed;top:0;left:0;right:0;padding:10px;text-align:center;background:#b45309;color:#fff;font:600 15px system-ui;z-index:9';document.body.appendChild(b)}return b};
+async function tick(force){
+ if(ticking||(!force&&(busy||document.querySelector('details[open]'))))return;
+ ticking=true;
+ try{
+  const r=await fetch(location.href,{cache:'no-store',credentials:'same-origin'});
+  if(!r.ok)throw 0;
+  const b=document.getElementById('rc');if(b)b.remove();
+  if(!busy&&!document.querySelector('details[open]'))location.reload();
+ }catch(e){bar();gone++}
+ ticking=false;
+}
+setInterval(()=>tick(false),5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick(true)});
+window.addEventListener('pageshow',e=>{if(e.persisted)tick(true)});window.addEventListener('online',()=>tick(true));
 (async()=>{
  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window))return;
  const reg=await navigator.serviceWorker.register('/sw.js');
@@ -416,6 +433,13 @@ SW_JS = b"""self.addEventListener('push',e=>{e.waitUntil(self.registration.showN
 {body:'A command is waiting for your approval.',tag:'pending',silent:true,icon:'/icon-192.png',badge:'/icon-192.png'}))});
 self.addEventListener('notificationclick',e=>{e.notification.close();
 e.waitUntil(clients.matchAll({type:'window'}).then(l=>l.length?l[0].focus():clients.openWindow('/')))});
+const GONE=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Reconnecting</title>
+<body style="font:18px system-ui;text-align:center;padding:30vh 24px;background:#f3f4f8;color:#1b1f24"><b>Reconnecting&hellip;</b>
+<p style="color:#5b6470;font-size:15px">Waiting for the connection to hal9000. This page will open by itself.</p>
+<script>async function t(){try{const r=await fetch(location.href,{cache:'no-store'});if(r.ok){location.reload();return}}catch(e){}setTimeout(t,1500)}setTimeout(t,1000)</script>`;
+// Only the "can't be reached" case is handled. Nothing is stored: every page still comes live from the server.
+self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>new Response(GONE,
+{status:200,headers:{'content-type':'text/html;charset=utf-8','cache-control':'no-store'}})))});
 """
 
 
