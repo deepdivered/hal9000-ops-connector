@@ -1,0 +1,5 @@
+# hal9000-ops-connector
+
+A custom MCP connector for managing Docker on hal9000 with named jobs only.
+
+Design: https://claude.ai/artifact/WTPyeeKzS1zo3AbfEdU8Az
