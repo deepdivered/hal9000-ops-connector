@@ -315,12 +315,33 @@ def api_result(rid: str, body: dict):
 
 
 # ---------- phone page ----------
-CSS = """body{font:16px system-ui;margin:0;padding:16px;background:#f6f7f9;color:#161b22}
-main{max-width:640px;margin:0 auto}.card{background:#fff;border:1px solid #d9dee5;border-radius:10px;padding:14px;margin:12px 0}
-pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:10px;border-radius:6px;font-size:14px}
-button{font:inherit;padding:12px 18px;border-radius:8px;border:0;margin:4px 6px 0 0}.ok{background:#1a7f4b;color:#fff}
-.no{background:#b3261e;color:#fff}.kill{background:#161b22;color:#fff}.warn{background:#fbefd5;color:#7a4700;padding:6px 10px;border-radius:6px;margin:6px 0}
-.muted{color:#5a6472;font-size:14px}summary{cursor:pointer;overflow-wrap:anywhere}.card{overflow-wrap:anywhere}input{font:inherit;padding:10px;width:100%;box-sizing:border-box}"""
+CSS = """:root{--bg:#f3f5f8;--card:#fff;--line:#d9dee5;--ink:#161b22;--mute:#5a6472;--pre:#eef1f5;--ok:#1a7f4b;--no:#b3261e;--warnbg:#fbefd5;--warn:#7a4700}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#1a2029;--line:#2c3541;--ink:#e8edf3;--mute:#9aa6b4;--pre:#10151b;--warnbg:#3a2c10;--warn:#f3c77a}}
+*{box-sizing:border-box}
+body{font:17px/1.4 system-ui,-apple-system,sans-serif;margin:0;background:var(--bg);color:var(--ink);
+padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) calc(88px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));-webkit-text-size-adjust:100%}
+main{max-width:640px;margin:0 auto}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0 8px;margin-bottom:4px}
+.top h2{margin:0;font-size:22px}
+.bar{border-radius:12px;padding:10px 12px;margin-top:8px;font-size:15px;background:var(--no);color:#fff}
+.bar button{margin-top:8px;background:#fff;color:var(--no)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--pre);padding:10px;border-radius:8px;font-size:14px;margin:8px 0;max-height:40vh;overflow:auto}
+code{word-break:break-word}
+button,select,input{font:inherit;font-size:17px;min-height:50px;border-radius:12px;border:1px solid var(--line);padding:10px 14px;background:var(--card);color:var(--ink)}
+button{border:0;font-weight:600;cursor:pointer;margin:0}
+input,select{width:100%;margin:6px 0}
+.btns{display:flex;gap:10px;margin-top:10px}.btns button{flex:1}
+form button:only-child{width:100%;margin-top:8px}
+.ok{background:var(--ok);color:#fff}.no{background:var(--no);color:#fff}
+.warn{background:var(--warnbg);color:var(--warn);padding:8px 10px;border-radius:8px;margin:6px 0;font-size:15px}
+.muted{color:var(--mute);font-size:15px}
+summary{cursor:pointer;overflow-wrap:anywhere;min-height:32px;list-style-position:inside}
+h3{margin:18px 0 4px;font-size:16px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:1px solid var(--line);
+padding:10px max(14px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+.dock form{max-width:640px;margin:0 auto}.dock button{width:100%;background:#161b22;color:#fff;margin:0}
+@media(prefers-color-scheme:dark){.dock button{background:#e8edf3;color:#161b22}}"""
 
 
 def page(body: str) -> bytes:
@@ -370,14 +391,18 @@ def render_main(csrf: str) -> bytes:
         killed = STATE["killed"]
         auto_on = auto_active()
     e = html.escape
-    parts = ["<h2>hal9000 approvals</h2>"]
+    parts = []
+    head = "<header class=top><h2>hal9000 approvals</h2>{BAR}</header>"
+    bar = ""
     if killed:
-        parts.append(f"<div class=card><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill><input type=hidden name=csrf value={csrf}><button class=ok>Turn kill switch off</button></form></div>")
+        bar += (f"<div class=bar><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill>"
+                f"<input type=hidden name=csrf value={csrf}><button>Turn kill switch off</button></form></div>")
+    dock = ""
     if auto_on:
         left = max(0, int(STATE["auto_until"] - time.time()))
         when = "until you turn it off" if left > 86400 * 30 else f"{left // 3600}h {left % 3600 // 60}m left"
-        parts.append(f"<div class=card style='border:2px solid #b3261e'><b>AUTO-APPROVE IS ON</b> ({when}).<p class=muted>Commands run without asking, except look-only ones (always free) and anything touching a protected container, which still waits for you. "
-                     f"Every one is still written to the log.</p><form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button class=no>Turn auto-approve off now</button></form></div>")
+        bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking, except protected containers."
+                f"<form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button>Turn auto-approve off now</button></form></div>")
     elif not killed:
         opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "until I turn it off")])
         parts.append(f"<details class=card><summary><b>Auto-approve</b> (off)</summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
@@ -391,9 +416,10 @@ def render_main(csrf: str) -> bytes:
             f"<div class=card><b>Run this exact command?</b><pre>{e(r['command'])}</pre>"
             f"<p><b>Why:</b> {e(r['reason'] or '(none given)')}</p><p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{w}"
             f"<form method=post action=/decide><input type=hidden name=csrf value={csrf}><input type=hidden name=id value={r['id']}>"
-            f"<button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></form></div>")
+            f"<div class=btns><button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></div></form></div>")
     if not killed:  # above the log, so a long list never pushes it off screen
-        parts.append(f"<form method=post action=/kill><input type=hidden name=csrf value={csrf}><button class=kill>Kill switch: refuse everything</button></form>")
+        dock = (f"<div class=dock><form method=post action=/kill><input type=hidden name=csrf value={csrf}>"
+                f"<button>Kill switch: refuse everything</button></form></div>")
     if recent:
         parts.append("<h3>Recent</h3>")
         for r in recent:
@@ -414,6 +440,8 @@ def render_main(csrf: str) -> bytes:
                 f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
                 f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
     parts.append(PUSH_BOX)
+    parts.append(dock)
+    parts.insert(0, head.replace("{BAR}", bar))
     parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
     return page("".join(parts))
 
