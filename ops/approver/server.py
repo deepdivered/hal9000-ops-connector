@@ -302,7 +302,7 @@ main{max-width:640px;margin:0 auto}.card{background:#fff;border:1px solid #d9dee
 pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:10px;border-radius:6px;font-size:14px}
 button{font:inherit;padding:12px 18px;border-radius:8px;border:0;margin:4px 6px 0 0}.ok{background:#1a7f4b;color:#fff}
 .no{background:#b3261e;color:#fff}.kill{background:#161b22;color:#fff}.warn{background:#fbefd5;color:#7a4700;padding:6px 10px;border-radius:6px;margin:6px 0}
-.muted{color:#5a6472;font-size:14px}input{font:inherit;padding:10px;width:100%;box-sizing:border-box}"""
+.muted{color:#5a6472;font-size:14px}summary{cursor:pointer;overflow-wrap:anywhere}.card{overflow-wrap:anywhere}input{font:inherit;padding:10px;width:100%;box-sizing:border-box}"""
 
 
 def page(body: str) -> bytes:
@@ -316,8 +316,8 @@ def page(body: str) -> bytes:
 PUSH_BOX = ("<div class=card id=pn hidden><b>Notifications</b><p class=muted>Get a silent notification here when a "
             "command is waiting. It never shows the command.</p><button class=ok id=pnb>Turn on notifications</button>"
             "<span class=muted id=pnm></span></div>")
-# The page reloads itself every 5 seconds to show new requests, except while the notification prompt is open.
-PUSH_JS = """let busy=false;setInterval(()=>{if(!busy)location.reload()},5000);
+# The page reloads itself every 5 seconds to show new requests, except while the notification prompt or a detail is open.
+PUSH_JS = """let busy=false;setInterval(()=>{if(!busy&&!document.querySelector('details[open]'))location.reload()},5000);
 (async()=>{
  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window))return;
  const reg=await navigator.serviceWorker.register('/sw.js');
@@ -373,7 +373,17 @@ def render_main(csrf: str) -> bytes:
             if r["status"] == "executed" and runnable_undo(r["undo"]) and not r.get("undone"):
                 btn = (f"<form method=post action=/undo><input type=hidden name=csrf value={csrf}>"
                        f"<input type=hidden name=id value={r['id']}><button class=no>Undo (asks you again)</button></form>")
-            parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code>{btn}</div>")
+            title = (r["reason"] or r["command"]).strip().splitlines()[0]
+            title = title if len(title) <= 60 else title[:57] + "..."
+            res = r.get("result") or {}
+            out = ""
+            if r["status"] == "executed":
+                out = (f"<p><b>Result:</b> exit code {e(str(res.get('exit_code')))}</p>"
+                       + "".join(f"<pre>{e((res.get(k) or '')[:1500])}</pre>" for k in ("stdout", "stderr") if res.get(k)))
+            parts.append(
+                f"<details class='card muted'><summary>{e(tag)}: {e(title)}</summary>"
+                f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
+                f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
     parts.append(PUSH_BOX)
     parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
     return page("".join(parts))
