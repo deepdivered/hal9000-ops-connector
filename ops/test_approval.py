@@ -176,6 +176,26 @@ try:
     check("wait returns pending with a note after the time limit", a["status"] == "pending" and "command_status" in a["note"])
     check("wait returns right away when denied", b["status"] == "denied" and 3 <= took <= 6)
 
+    # 5g. auto-approve mode
+    ui.post("/auto-on", data={"csrf": csrf, "pin": "000000", "minutes": "15"})
+    a1 = api.post("/api/requests", json={"command": "touch /tmp/a1", "reason": "t", "undo": "rm /tmp/a1"}).json()
+    check("wrong PIN does not turn auto-approve on", a1["status"] == "pending")
+    ui.post("/auto-on", data={"csrf": csrf, "pin": PIN, "minutes": "15"})
+    check("page shows auto-approve is ON", "AUTO-APPROVE IS ON" in ui.get("/").text)
+    a2 = api.post("/api/requests", json={"command": "touch /tmp/a2", "reason": "t", "undo": "rm /tmp/a2"}).json()
+    check("with auto-approve on, a change is approved without a tap", a2["status"] == "approved")
+    a3 = api.post("/api/requests", json={"command": "sudo docker restart caddy", "reason": "t", "undo": "x"}).json()
+    check("protected containers still wait for a tap", a3["status"] == "pending")
+    check("auto-approved items are labelled in the log", "auto-approve mode" in ui.get("/").text)
+    ui.post("/auto-off", data={"csrf": csrf})
+    a4 = api.post("/api/requests", json={"command": "touch /tmp/a4", "reason": "t", "undo": "rm /tmp/a4"}).json()
+    check("turning it off stops it at once", a4["status"] == "pending" and "AUTO-APPROVE IS ON" not in ui.get("/").text)
+    ui.post("/auto-on", data={"csrf": csrf, "pin": PIN, "minutes": "60"})
+    ui.post("/kill", data={"csrf": csrf})
+    ui.post("/unkill", data={"csrf": csrf})
+    a5 = api.post("/api/requests", json={"command": "touch /tmp/a5", "reason": "t", "undo": "rm /tmp/a5"}).json()
+    check("kill switch turns auto-approve off", a5["status"] == "pending")
+
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})
     check("kill switch denies pending", api.get(f"/api/requests/{rid}").json()["status"] == "denied")
