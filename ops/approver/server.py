@@ -222,6 +222,16 @@ def warnings_for(command: str, undo: str) -> list[str]:
     return w
 
 
+UNDO_CMDS = {"sudo", "rm", "mv", "cp", "docker", "cd", "systemctl", "chmod", "chown", "ln", "sed", "tar", "git",
+             "touch", "mkdir", "rmdir", "tee", "bash", "sh", "cat", "echo", "usermod", "gpasswd", "ufw", "service"}
+
+
+def runnable_undo(undo: str) -> bool:
+    """True if the undo text is a real command (not a sentence like "none" or "restore the backup")."""
+    u = undo.strip()
+    return bool(u) and len(u) <= 1000 and u.split()[0] in UNDO_CMDS
+
+
 def expire_old():
     now = time.time()
     for r in REQS.values():
@@ -359,7 +369,11 @@ def render_main(csrf: str) -> bytes:
         parts.append("<h3>Recent</h3>")
         for r in recent:
             tag = "auto, look-only" if r["auto"] else r["status"]
-            parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code></div>")
+            btn = ""
+            if r["status"] == "executed" and runnable_undo(r["undo"]) and not r.get("undone"):
+                btn = (f"<form method=post action=/undo><input type=hidden name=csrf value={csrf}>"
+                       f"<input type=hidden name=id value={r['id']}><button class=no>Undo (asks you again)</button></form>")
+            parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code>{btn}</div>")
     parts.append(PUSH_BOX)
     parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
     return page("".join(parts))
@@ -513,6 +527,17 @@ class UI(BaseHTTPRequestHandler):
         sid = self._sid()
         if not sid or not hmac.compare_digest(d.get("csrf", ""), SESSIONS[sid]):
             return self._login_page("Please sign in again.")
+        if self.path == "/undo":
+            with LOCK:
+                r = REQS.get(d.get("id", ""))
+                ok = bool(r and r["status"] == "executed" and runnable_undo(r["undo"]) and not r.get("undone"))
+                if ok:
+                    r["undone"] = True
+                    undo_cmd, orig = r["undo"].strip(), r["id"]
+                    save()
+            if ok:
+                api_create({"command": undo_cmd, "reason": f"Undo of request {orig} (you pressed Undo)", "undo": ""})
+            return self._redirect()
         with LOCK:
             if self.path == "/decide":
                 r = REQS.get(d.get("id", ""))

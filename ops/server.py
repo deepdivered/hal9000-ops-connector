@@ -108,7 +108,7 @@ def list_networks() -> str:
 if shell.ENABLED:
     @server.tool()
     def run_command(command: str, reason: str, undo: str) -> str:
-        """Ask to run a shell command on hal9000 (as user claude-ops, which has sudo). Look-only commands (ls, df, docker ps, ...) run at once. Anything else waits for Ed's approval on his phone, then runs EXACTLY this text. Give a plain reason and an undo path (or say 'no undo possible'). If the result says pending, tell Ed to approve, then call command_status with the id."""
+        """Ask to run a shell command on hal9000 (as user claude-ops, which has sudo). Look-only commands (ls, df, docker ps, ...) run at once. Anything else waits for Ed's approval on his phone, then runs EXACTLY this text. Give a plain reason and, when one exists, an undo that is ONE runnable shell command starting with the program name (for example 'sudo rm /tmp/x'), because the approval page turns it into an Undo button; otherwise say 'no undo possible'. If the result says pending, tell Ed to approve, then call command_status with the id."""
         try:
             r = shell.request(command, reason, undo)
             return _j(shell.advance(r["id"]))

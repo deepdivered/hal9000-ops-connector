@@ -125,6 +125,29 @@ try:
     check("look-only commands do not push", open(os.path.join(tmp, "data", "audit.jsonl")).read().count("push_dry_run") == n1)
     check("page has the notification button and refresh", "pnb" in ui.get("/").text and "location.reload" in ui.get("/").text)
 
+    # 5d. undo button
+    def n_undo():
+        return ui.get("/").text.count("action=/undo")
+    base = n_undo()  # the earlier marker test already ran, so it may already have one
+    u1 = api.post("/api/requests", json={"command": "touch /tmp/u1", "reason": "t", "undo": "rm /tmp/u1"}).json()["id"]
+    ui.post("/decide", data={"csrf": csrf, "id": u1, "do": "approve"})
+    check("no undo button before it has run", n_undo() == base)
+    api.post(f"/api/requests/{u1}/result", json={"exit_code": 0, "stdout": "", "stderr": ""})
+    check("undo button shows after it ran", n_undo() == base + 1)
+    pre = ui.get("/").text.count("<pre>")
+    ui.post("/undo", data={"csrf": "bad", "id": u1})
+    check("undo needs the CSRF token", ui.get("/").text.count("<pre>") == pre)
+    ui.post("/undo", data={"csrf": csrf, "id": u1})
+    page = ui.get("/").text
+    check("undo files a NEW request that still needs a tap", page.count("<pre>") == pre + 1 and "<pre>rm /tmp/u1</pre>" in page)
+    check("undo button is gone after use", n_undo() == base)
+    ui.post("/undo", data={"csrf": csrf, "id": u1})
+    check("undo cannot be filed twice", ui.get("/").text.count("<pre>rm /tmp/u1</pre>") == 1)
+    u2 = api.post("/api/requests", json={"command": "touch /tmp/u2", "reason": "t", "undo": "restore the backup"}).json()["id"]
+    ui.post("/decide", data={"csrf": csrf, "id": u2, "do": "approve"})
+    api.post(f"/api/requests/{u2}/result", json={"exit_code": 0, "stdout": "", "stderr": ""})
+    check("no undo button for a sentence", n_undo() == base)
+
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})
     check("kill switch denies pending", api.get(f"/api/requests/{rid}").json()["status"] == "denied")
