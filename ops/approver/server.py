@@ -198,7 +198,11 @@ button{font:inherit;padding:12px 18px;border-radius:8px;border:0;margin:4px 6px 
 
 
 def page(body: str) -> bytes:
-    return f"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>hal9000 approvals</title><style>{CSS}</style><main>{body}</main>".encode()
+    head = ("<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+            "<link rel=manifest href=/manifest.webmanifest><link rel=apple-touch-icon href=/apple-touch-icon.png>"
+            "<meta name=theme-color content='#0b6e8a'><meta name=apple-mobile-web-app-capable content=yes>"
+            "<meta name=mobile-web-app-capable content=yes><meta name=apple-mobile-web-app-title content=Approvals>")
+    return f"<!doctype html>{head}<title>hal9000 approvals</title><style>{CSS}</style><main>{body}</main>".encode()
 
 
 def render_main(csrf: str) -> bytes:
@@ -233,6 +237,48 @@ def render_main(csrf: str) -> bytes:
 def form(data: bytes) -> dict:
     from urllib.parse import parse_qsl
     return dict(parse_qsl(data.decode("utf-8", "replace"), keep_blank_values=True))
+
+
+# ---------- installable web app (PWA) ----------
+def _png(size: int) -> bytes:
+    """A plain app icon (teal rounded square with a white ring), made with no extra libraries."""
+    import struct, zlib
+    cx = cy = (size - 1) / 2
+    r_out, r_in, rad = size * 0.30, size * 0.20, size * 0.18
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            dx, dy = abs(x - cx) - (size / 2 - rad), abs(y - cy) - (size / 2 - rad)
+            outside = dx > 0 and dy > 0 and (dx * dx + dy * dy) ** 0.5 > rad
+            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+            if outside:
+                px = (0, 0, 0, 0)
+            elif r_in <= d <= r_out:
+                px = (255, 255, 255, 255)
+            else:
+                px = (11, 110, 138, 255)
+            row += bytes(px)
+        rows.append(bytes(row))
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+MANIFEST = json.dumps({
+    "name": "hal9000 approvals", "short_name": "Approvals", "start_url": "/", "scope": "/",
+    "display": "standalone", "background_color": "#f6f7f9", "theme_color": "#0b6e8a",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}],
+}).encode()
+STATIC = {
+    "/manifest.webmanifest": ("application/manifest+json", lambda: MANIFEST),
+    "/icon-192.png": ("image/png", lambda: _png(192)),
+    "/icon-512.png": ("image/png", lambda: _png(512)),
+    "/apple-touch-icon.png": ("image/png", lambda: _png(180)),
+}
 
 
 class Internal(BaseHTTPRequestHandler):
@@ -291,6 +337,14 @@ class UI(BaseHTTPRequestHandler):
         self._html(page(f"<h2>hal9000 approvals</h2><p>{html.escape(msg)}</p><form method=post action=/login><input name=pin type=password inputmode=numeric placeholder=PIN autofocus><button class=ok>Sign in</button></form>"))
 
     def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in STATIC:
+            ctype, make = STATIC[path]
+            b = make()
+            self.send_response(200); self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(b))); self.send_header("cache-control", "public, max-age=86400")
+            self.end_headers(); self.wfile.write(b)
+            return
         sid = self._sid()
         if not sid: return self._login_page()
         self._html(render_main(SESSIONS[sid]))

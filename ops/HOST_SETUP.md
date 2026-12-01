@@ -4,6 +4,12 @@ Nothing here has been run. Each step is shown to Ed and run only after a yes, on
 
 What this adds to the server: one user (`claude-ops`), one SSH key allowed to run one program, one sudo rule, one runner script, one secret file, one log folder. Nothing else on OMV changes. Check afterwards that the OMV settings page doesn't undo the SSH change.
 
+## 0. Get the code onto the server (as your normal user, no root)
+```
+git clone git@github.com:deepdivered/hal9000-ops-connector.git ~/hal9000-ops-connector
+```
+Undo: `rm -r ~/hal9000-ops-connector`. The later steps install from `~/hal9000-ops-connector/ops/runner/claude-ops-run`.
+
 ## 1. The user
 ```
 adduser --system --group --shell /bin/bash --home /home/claude-ops claude-ops

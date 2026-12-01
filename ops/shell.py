@@ -10,6 +10,7 @@ Settings:
   INTERNAL_TOKEN      bearer token for the approver's internal port
   SSH_HOST            address of hal9000 as seen from the container (default host.docker.internal)
   SSH_USER            default claude-ops
+  SSH_PORT            default 22 (hal9000 uses 222)
   SSH_PRIVATE_KEY_B64 base64 of the private key (the host side only allows the runner with it)
   SSH_KNOWN_HOSTS     one known_hosts line for the host (pins the server so nobody can impersonate it)
 """
@@ -25,6 +26,7 @@ APPROVER = os.environ.get("APPROVER_URL", "").rstrip("/")
 TOKEN = os.environ.get("INTERNAL_TOKEN", "")
 SSH_HOST = os.environ.get("SSH_HOST", "host.docker.internal")
 SSH_USER = os.environ.get("SSH_USER", "claude-ops")
+SSH_PORT = os.environ.get("SSH_PORT", "22")
 KEY_DIR = os.environ.get("SSH_DIR", "/tmp/ssh")
 ENABLED = bool(APPROVER)
 
@@ -47,8 +49,12 @@ def _prepare_ssh() -> str:
         with open(key, "wb") as f:
             f.write(base64.b64decode(b64))
         os.chmod(key, 0o600)
+        line = known.strip().strip('"')
+        if SSH_PORT != "22" and not line.startswith("["):
+            host, _, rest = line.partition(" ")
+            line = f"[{host}]:{SSH_PORT} {rest}"  # known_hosts format for a non-standard port
         with open(kh, "w") as f:
-            f.write(known.strip() + "\n")
+            f.write(line + "\n")
     return key
 
 
@@ -77,7 +83,7 @@ def _run_on_host(req: dict) -> dict:
     payload = json.dumps({k: req[k] for k in ("id", "command", "expires", "token")})
     argv = ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={os.path.join(KEY_DIR, 'known_hosts')}",
-            "-o", "ConnectTimeout=10", f"{SSH_USER}@{SSH_HOST}"]
+            "-o", "ConnectTimeout=10", "-p", SSH_PORT, f"{SSH_USER}@{SSH_HOST}"]
     try:
         p = subprocess.run(argv, input=payload.encode(), capture_output=True, timeout=330)
     except subprocess.TimeoutExpired:

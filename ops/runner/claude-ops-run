@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -71,7 +72,12 @@ def main():
     audit("run", id=rid, command=cmd)
     argv = ["/bin/bash", "-c", cmd]
     if os.geteuid() == 0 and RUN_AS:
-        argv = ["runuser", "-u", RUN_AS, "--"] + argv
+        # runuser lives in /usr/sbin or /sbin, which a normal user's PATH often lacks.
+        ru = shutil.which("runuser", path="/usr/sbin:/sbin:/usr/bin:/bin")
+        if ru:
+            argv = [ru, "-u", RUN_AS, "--"] + argv
+        else:
+            argv = ["sudo", "-n", "-u", RUN_AS, "--"] + argv
     try:
         p = subprocess.run(argv, capture_output=True, timeout=TIMEOUT, cwd="/tmp", stdin=subprocess.DEVNULL)
         out = {"exit_code": p.returncode, "stdout": p.stdout.decode("utf-8", "replace")[-CAP:],
