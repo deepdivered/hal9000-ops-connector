@@ -58,6 +58,7 @@ services:
       APPROVER_URL: http://approver:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
       SSH_HOST: host.docker.internal
+      SSH_PORT: ${SSH_PORT:-22}
       SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
       SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
     extra_hosts: ["host.docker.internal:host-gateway"]

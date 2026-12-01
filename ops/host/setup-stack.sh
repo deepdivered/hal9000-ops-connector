@@ -64,6 +64,7 @@ services:
       APPROVER_URL: http://approver:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
       SSH_HOST: host.docker.internal
+      SSH_PORT: ${SSH_PORT:-22}
       SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
       SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -149,6 +150,7 @@ ENVTMP="$(mktemp)"; trap 'rm -f "$ENVTMP"' EXIT; chmod 600 "$ENVTMP"
   echo "SIGNING_SECRET=$($SUDO cat "$SECRETFILE")"
   echo "INTERNAL_TOKEN=$(openssl rand -hex 24)"
   echo "SECRET_PATH=$(openssl rand -hex 24)"
+  echo "SSH_PORT=${SSH_PORT:-222}"
   echo "SSH_PRIVATE_KEY_B64=$(base64 -w0 "$KEY")"
   echo "SSH_KNOWN_HOSTS=\"host.docker.internal $(cut -d' ' -f1,2 "$HOSTPUB")\""
 } > "$ENVTMP"
