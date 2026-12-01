@@ -148,6 +148,14 @@ try:
     api.post(f"/api/requests/{u2}/result", json={"exit_code": 0, "stdout": "", "stderr": ""})
     check("no undo button for a sentence", n_undo() == base)
 
+    # 5e. collapsed log entries
+    lng = "x" * 300
+    l1 = api.post("/api/requests", json={"command": "ls /tmp", "reason": lng, "undo": ""}).json()["id"]
+    pg = ui.get("/").text
+    check("log entries are collapsible with a short title", "<details" in pg and "<summary>" in pg and lng not in pg.split("<summary>")[1].split("</summary>")[0])
+    check("full reason is inside the entry", lng in pg)
+    check("page does not reload while a detail is open", "details[open]" in pg)
+
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})
     check("kill switch denies pending", api.get(f"/api/requests/{rid}").json()["status"] == "denied")
