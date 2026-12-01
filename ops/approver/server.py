@@ -224,13 +224,13 @@ def render_main(csrf: str) -> bytes:
             f"<p><b>Why:</b> {e(r['reason'] or '(none given)')}</p><p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{w}"
             f"<form method=post action=/decide><input type=hidden name=csrf value={csrf}><input type=hidden name=id value={r['id']}>"
             f"<button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></form></div>")
+    if not killed:  # above the log, so a long list never pushes it off screen
+        parts.append(f"<form method=post action=/kill><input type=hidden name=csrf value={csrf}><button class=kill>Kill switch: refuse everything</button></form>")
     if recent:
         parts.append("<h3>Recent</h3>")
         for r in recent:
             tag = "auto, look-only" if r["auto"] else r["status"]
             parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code></div>")
-    if not killed:
-        parts.append(f"<form method=post action=/kill><input type=hidden name=csrf value={csrf}><button class=kill>Kill switch: refuse everything</button></form>")
     # The main page has no text boxes, so it can safely reload itself to show new requests.
     return page("<meta http-equiv=refresh content=5>" + "".join(parts))
 
