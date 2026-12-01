@@ -40,7 +40,7 @@ MAX_CMD, MAX_REASON, MAX_UNDO, MAX_OPEN = 4000, 500, 1000, 20
 
 LOCK = threading.Lock()
 REQS: dict[str, dict] = {}
-STATE = {"killed": False}
+STATE = {"killed": False, "auto_until": 0}
 SESSIONS: dict[str, str] = {}  # session cookie -> csrf token
 FAILS: list[float] = []
 
@@ -69,6 +69,7 @@ def load():
         STATE.update(d.get("state", {}))
     except (OSError, ValueError):
         pass
+    STATE["auto_until"] = 0  # a restart always turns auto-approve off
     try:
         with open(os.path.join(DATA_DIR, "push.json")) as f:
             PUSH_SUBS.extend(json.load(f))
@@ -236,6 +237,15 @@ def runnable_undo(undo: str) -> bool:
     return bool(u) and len(u) <= 1000 and u.split()[0] in UNDO_CMDS
 
 
+def auto_active() -> bool:
+    """Auto-approve mode: on only until the chosen time, never while the kill switch is on."""
+    return not STATE["killed"] and time.time() < STATE.get("auto_until", 0)
+
+
+def touches_protected(command: str) -> bool:
+    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", command) for n in PROTECTED)
+
+
 def expire_old():
     now = time.time()
     for r in REQS.values():
@@ -264,6 +274,10 @@ def api_create(body: dict):
         if is_read_only(cmd):
             r.update(status="approved", auto=True, expires=int(time.time()) + TTL)
             r["token"] = sign(rid, r["expires"], cmd)
+        elif auto_active() and not touches_protected(cmd):
+            r.update(status="approved", auto="mode", expires=int(time.time()) + TTL)
+            r["token"] = sign(rid, r["expires"], cmd)
+            audit("auto_approved_by_mode", id=rid, command=cmd)
         REQS[rid] = r
         audit("requested", id=rid, command=cmd, reason=reason, undo=undo, auto=r["auto"])
         save()
@@ -354,10 +368,21 @@ def render_main(csrf: str) -> bytes:
         pend = [r for r in REQS.values() if r["status"] == "pending"]
         recent = sorted((r for r in REQS.values() if r["status"] != "pending"), key=lambda r: -r["created"])[:8]
         killed = STATE["killed"]
+        auto_on = auto_active()
     e = html.escape
     parts = ["<h2>hal9000 approvals</h2>"]
     if killed:
         parts.append(f"<div class=card><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill><input type=hidden name=csrf value={csrf}><button class=ok>Turn kill switch off</button></form></div>")
+    if auto_on:
+        left = max(0, int(STATE["auto_until"] - time.time()))
+        when = "until you turn it off" if left > 86400 * 30 else f"{left // 3600}h {left % 3600 // 60}m left"
+        parts.append(f"<div class=card style='border:2px solid #b3261e'><b>AUTO-APPROVE IS ON</b> ({when}).<p class=muted>Commands run without asking, except look-only ones (always free) and anything touching a protected container, which still waits for you. "
+                     f"Every one is still written to the log.</p><form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button class=no>Turn auto-approve off now</button></form></div>")
+    elif not killed:
+        opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "until I turn it off")])
+        parts.append(f"<details class=card><summary><b>Auto-approve</b> (off)</summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
+                     f"The kill switch always wins, and protected containers still ask.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
+                     f"<select name=minutes>{opts}</select><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
     if not pend:
         parts.append("<p class=muted>Nothing waiting for you.</p>")
     for r in sorted(pend, key=lambda r: r["created"]):
@@ -372,7 +397,7 @@ def render_main(csrf: str) -> bytes:
     if recent:
         parts.append("<h3>Recent</h3>")
         for r in recent:
-            tag = "auto, look-only" if r["auto"] else r["status"]
+            tag = ("auto-approve mode" if r["auto"] == "mode" else "auto, look-only") if r["auto"] else r["status"]
             btn = ""
             if r["status"] == "executed" and runnable_undo(r["undo"]) and not r.get("undone"):
                 btn = (f"<form method=post action=/undo><input type=hidden name=csrf value={csrf}>"
@@ -541,6 +566,25 @@ class UI(BaseHTTPRequestHandler):
         sid = self._sid()
         if not sid or not hmac.compare_digest(d.get("csrf", ""), SESSIONS[sid]):
             return self._login_page("Please sign in again.")
+        if self.path == "/auto-on":
+            now = time.time()
+            FAILS[:] = [t for t in FAILS if now - t < 300]
+            if len(FAILS) >= 5 or not hmac.compare_digest(d.get("pin", ""), APPROVE_PIN):
+                FAILS.append(now); audit("auto_on_refused")
+                return self._redirect()
+            try:
+                mins = int(d.get("minutes", "0"))
+            except ValueError:
+                mins = 0
+            if mins in (15, 60, 240, -1):
+                with LOCK:
+                    STATE["auto_until"] = now + (mins * 60 if mins > 0 else 86400 * 365)
+                    audit("auto_on", minutes=mins); save()
+            return self._redirect()
+        if self.path == "/auto-off":
+            with LOCK:
+                STATE["auto_until"] = 0; audit("auto_off"); save()
+            return self._redirect()
         if self.path == "/undo":
             with LOCK:
                 r = REQS.get(d.get("id", ""))
@@ -566,6 +610,7 @@ class UI(BaseHTTPRequestHandler):
                     save()
             elif self.path == "/kill":
                 STATE["killed"] = True
+                STATE["auto_until"] = 0
                 for r in REQS.values():
                     if r["status"] in ("pending", "approved"):
                         r["status"] = "denied"; r.pop("token", None)
