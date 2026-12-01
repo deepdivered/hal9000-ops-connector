@@ -95,6 +95,13 @@ try:
     rid2 = api.post("/api/requests", json={"command": "echo hі", "reason": "t", "undo": "x"}).json()["id"]
     check("warning for odd characters", "unusual" in ui.get("/").text)
 
+    # 5b. installable web app
+    m = httpx.get("http://127.0.0.1:18081/manifest.webmanifest")
+    check("manifest served without login", m.status_code == 200 and m.json()["display"] == "standalone")
+    ic = httpx.get("http://127.0.0.1:18081/icon-192.png")
+    check("icon is a real PNG", ic.status_code == 200 and ic.content[:8] == b"\x89PNG\r\n\x1a\n")
+    check("page links the manifest", "manifest.webmanifest" in ui.get("/").text)
+
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})
     check("kill switch denies pending", api.get(f"/api/requests/{rid}").json()["status"] == "denied")
