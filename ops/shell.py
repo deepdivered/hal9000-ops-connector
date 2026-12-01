@@ -100,8 +100,47 @@ def _run_on_host(req: dict) -> dict:
     return out
 
 
+WATCH_SECONDS = 900  # a bit longer than the approval's own lifetime (APPROVAL_TTL, default 600)
+_watch: dict[str, float] = {}  # request id -> when we started watching it
+_watch_lock = threading.Lock()
+_watch_thread = None
+
+
+def _watcher():
+    """Runs a request the moment Ed taps Approve, even if Claude's call has already returned or the
+    thread has gone quiet. It does exactly what advance() does for a tap: the approver's signature is
+    still checked by the host, one request runs once, and nothing new can run without a tap."""
+    while True:
+        time.sleep(2)
+        with _watch_lock:
+            ids = list(_watch)
+        if not ids:
+            continue
+        for rid in ids:
+            try:
+                st = advance(rid)
+                done = st.get("status") not in ("pending", "approved")
+            except ShellError:
+                done = time.time() - _watch.get(rid, 0) > WATCH_SECONDS
+            if done or time.time() - _watch.get(rid, 0) > WATCH_SECONDS:
+                with _watch_lock:
+                    _watch.pop(rid, None)
+
+
+def _start_watching(rid: str):
+    global _watch_thread
+    with _watch_lock:
+        _watch[rid] = time.time()
+        if _watch_thread is None or not _watch_thread.is_alive():
+            _watch_thread = threading.Thread(target=_watcher, daemon=True, name="tap-watcher")
+            _watch_thread.start()
+
+
 def request(command: str, reason: str, undo: str) -> dict:
-    return _post("/api/requests", {"command": command, "reason": reason, "undo": undo})
+    r = _post("/api/requests", {"command": command, "reason": reason, "undo": undo})
+    if r.get("status") in ("pending", "approved"):
+        _start_watching(r["id"])
+    return r
 
 
 def advance(rid: str) -> dict:
@@ -125,6 +164,7 @@ def wait(rid: str, seconds: int = 50) -> dict:
         st = advance(rid)
         if st.get("status") != "pending" or time.time() >= deadline:
             if st.get("status") == "pending":
-                st["note"] = "Still waiting for Ed to tap Approve. Call command_status again to keep waiting."
+                st["note"] = ("NOT FINISHED. Ed has not tapped Approve yet. Do NOT end your turn and do NOT ask Ed to confirm: "
+                              "call command_status with this same id right now to keep waiting. Once he taps, the command runs by itself.")
             return st
         time.sleep(2)
