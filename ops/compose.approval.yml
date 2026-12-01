@@ -11,12 +11,16 @@
 #   APPROVE_PIN         6+ digit PIN for the phone page
 #   SSH_PRIVATE_KEY_B64, SSH_KNOWN_HOSTS   from HOST_SETUP.md
 #
-# Five containers:
+# Six containers:
 #   docker-proxy       looks at Docker through a filter that only allows reading
 #   ops-connector      our code; can ask for commands but cannot approve them
 #   approver           the only thing that can sign "approved"; holds the audit log and the kill switch
 #   tailscale          public HTTPS address for the connector (Funnel)
 #   tailscale-approve  private address for the approval page: your tailnet only, never public
+#   browser            headless Chrome for the look-only browse_* tools; only the connector can reach it
+#
+# Also set BROWSER_BLOCK (required): addresses the browser must refuse, comma separated, for example
+#   192.168.1.10:80,192.168.1.10:9443,192.168.1.1   (hal9000's own admin pages, Portainer, your router)
 
 services:
   docker-proxy:
@@ -61,13 +65,35 @@ services:
       SSH_PORT: ${SSH_PORT:-22}
       SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
       SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
+      BROWSER_CDP: http://browser:9222
+      BROWSER_BLOCK: ${BROWSER_BLOCK:?set BROWSER_BLOCK to hal9000's own address, Portainer and your router}
+      BROWSER_ALLOW_INTERNET: ${BROWSER_ALLOW_INTERNET:-1}
     extra_hosts: ["host.docker.internal:host-gateway"]
-    depends_on: [docker-proxy, approver]
-    networks: [front, back, approve]
+    depends_on: [docker-proxy, approver, browser]
+    networks: [front, back, approve, browse]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # Look-only browser. Debugging port 9222 is on the internal `browse` network only: nothing
+  # but the connector can reach it, and no port is published. It can call out (home network and
+  # internet) through `browse-out`. Fresh private profile for every look; nothing is kept.
+  browser:
+    image: chromedp/headless-shell:159.0.8154.34
+    restart: unless-stopped
+    command: ["--no-sandbox", "--disable-gpu", "--no-first-run", "--user-data-dir=/tmp/profile",
+              "--remote-debugging-address=0.0.0.0", "--remote-debugging-port=9222"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    shm_size: 256m
+    mem_limit: 1g
+    pids_limit: 256
+    cpus: 1.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [browse, browse-out]
 
   approver:
     image: ${APPROVER_IMAGE:-ghcr.io/deepdivered/hal9000-ops-approver:latest}
@@ -135,3 +161,6 @@ networks:
   ui:
     internal: true    # approver <-> its tailscale container only
   egress: {}          # internet access for the approver, used only for phone notifications
+  browse:
+    internal: true    # connector <-> browser debugging port only
+  browse-out: {}      # the browser's way out to the home network and internet
