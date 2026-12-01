@@ -39,3 +39,18 @@ Tested locally: `python test_approval.py` (approval service and runner, 30 check
 Known limits: the audit log lives in two places (approver volume and `/var/log/claude-ops/audit.jsonl` on the host); someone who gets root on the host can edit either. Output of commands is returned to Claude as untrusted text.
 
 Phone notifications: the approval page can show a silent "a command is waiting" notification (web push). The message never contains the command. The approver therefore has an `egress` network so it can reach the push services (Google, Apple, Mozilla, Microsoft only are accepted as subscription hosts). Turn it on once from the page with the "Turn on notifications" button.
+
+# Look-only browser (`browse_screenshot`, `browse_text`, `browse_report`)
+
+Lets Claude look at a web page from hal9000, for example your test site on the home network. Code: `browser.py`; container: `browser` in `compose.approval.yml`; tests: `python test_browser.py` (address rules, no Chrome needed).
+
+- **Look only.** No clicking, typing, downloads or saved logins. Every look uses a fresh private browser context that is discarded. One page at a time, 30 second limit, text capped at 20,000 characters.
+- **Nothing reaches in.** Chrome's debugging port (9222) is on an internal Docker network shared only with the connector. No port is published.
+- **Refused addresses** (checked for the page and for every request it makes, including redirects): this machine itself (127.x, ::1), link-local (169.254.x), Docker's bridge range (172.16.0.0/12), ports 22, 2375, 2376 and 9222, and whatever you list in `BROWSER_BLOCK` (hal9000's own address and port for OMV and Portainer, your router). The stack will not start unless `BROWSER_BLOCK` is set.
+- **Internet is open** by default (`BROWSER_ALLOW_INTERNET=1`; set `0` for home network only).
+- Page text and console output are returned marked as untrusted.
+
+## Known limits (not fixed here)
+- The block list works on the address a name resolves to when checked. A hostile page that changes its DNS answer between the check and Chrome's own lookup could slip past. For a look-only tool on your own network this is a small risk; a firewall rule on the host would close it.
+- Chrome runs with `--no-sandbox` (usual in containers) as a non-root user with no capabilities, a read-only disk, 1 GB memory and a process limit. A browser exploit would still land inside that container, which has a route to your home network.
+- Not tested on real Docker: the `chromedp/headless-shell` image's start-up flags (`command:` in the compose file) and the read-only filesystem with a non-root user. Tested here against a stand-in headless Chromium and a local test page: screenshot, text and report all work, and loopback, Docker API, SSH, blocked ports and `file://` are refused.
