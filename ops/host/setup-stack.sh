@@ -26,7 +26,7 @@ $SUDO mkdir -p "$DIR"
 $SUDO tee "$DIR/compose.yml" > /dev/null <<'EOF_COMPOSE'
 services:
   docker-proxy:
-    image: tecnativa/docker-socket-proxy:0.3.0
+    image: tecnativa/docker-socket-proxy:v0.5.0
     restart: unless-stopped
     environment:
       CONTAINERS: "1"
@@ -90,7 +90,7 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   tailscale:
-    image: tailscale/tailscale:v1.80.2
+    image: tailscale/tailscale:v1.104.7
     restart: unless-stopped
     hostname: hal9000-ops
     environment:
@@ -109,7 +109,7 @@ services:
 
   # No Funnel here: the phone page is on your tailnet only.
   tailscale-approve:
-    image: tailscale/tailscale:v1.80.2
+    image: tailscale/tailscale:v1.104.7
     restart: unless-stopped
     hostname: hal9000-approve
     environment:

@@ -12,7 +12,7 @@ Looks at Docker on hal9000. It cannot start, stop, create or change anything.
 
 ## To check on the server before relying on it
 - The proxy image's own rules for `GET /containers/<id>/archive` (file download from a container). Our code never calls it, but the proxy should refuse it; test with `curl` from inside the `back` network.
-- That the image `tecnativa/docker-socket-proxy:0.3.0` and `tailscale/tailscale:v1.80.2` tags exist (pinned versions from memory; adjust if not).
+- That the image `tecnativa/docker-socket-proxy:v0.5.0` and `tailscale/tailscale:v1.104.7` tags exist (pinned versions from memory; adjust if not).
 
 ## Test without Docker
 ```
