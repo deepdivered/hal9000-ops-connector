@@ -37,3 +37,5 @@ New tools: `run_command(command, reason, undo)` and `command_status(id)`.
 
 Tested locally: `python test_approval.py` (approval service and runner, 30 checks). Not tested: the SSH hop, the compose file on real Docker, Tailscale serve for the approval page.
 Known limits: the audit log lives in two places (approver volume and `/var/log/claude-ops/audit.jsonl` on the host); someone who gets root on the host can edit either. Output of commands is returned to Claude as untrusted text.
+
+Phone notifications: the approval page can show a silent "a command is waiting" notification (web push). The message never contains the command. The approver therefore has an `egress` network so it can reach the push services (Google, Apple, Mozilla, Microsoft only are accepted as subscription hosts). Turn it on once from the page with the "Turn on notifications" button.
