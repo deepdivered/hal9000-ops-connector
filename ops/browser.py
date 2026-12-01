@@ -152,6 +152,8 @@ class _Session:
         self.origin = None        # saved-login address; None = no login in use
         self.cred = None          # (user, password) for that address
         self.login_phase = False  # True only while signing in: a POST to the saved address is allowed
+        self.challenges = 0       # browser sign-in (basic auth) challenges seen from the saved address
+        self.preauth = False      # send the saved login as basic auth up front, for sites that answer 401 without a challenge
         self.reader = asyncio.create_task(self._read())
 
     async def _read(self):
@@ -174,7 +176,12 @@ class _Session:
                 # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
                 if not (self.login_phase and _origin_of(p["request"]["url"]) == self.origin):
                     raise BrowseError("signed-in pages are look-only; this request would send data")
-            await self.send("Fetch.continueRequest", {"requestId": p["requestId"]}, session=msg.get("sessionId"))
+            extra = {}
+            if self.preauth and self.cred and _origin_of(p["request"]["url"]) == self.origin:
+                hdrs = dict(p["request"].get("headers", {}))
+                hdrs["Authorization"] = "Basic " + base64.b64encode(f"{self.cred[0]}:{self.cred[1]}".encode()).decode()
+                extra = {"headers": [{"name": k, "value": str(v)} for k, v in hdrs.items()]}
+            await self.send("Fetch.continueRequest", {"requestId": p["requestId"], **extra}, session=msg.get("sessionId"))
         except BrowseError as e:
             self.events.append({"blocked": f"{p['request']['url'][:200]}: {e}"})
             await self.send("Fetch.failRequest", {"requestId": p["requestId"], "errorReason": "BlockedByClient"}, session=msg.get("sessionId"))
@@ -184,9 +191,11 @@ class _Session:
     async def _auth(self, msg):
         """A browser sign-in pop-up (HTTP basic auth): answer it only for the saved address."""
         p, sid = msg["params"], msg.get("sessionId")
-        ok = bool(self.cred and self.origin and _origin_of(p["request"]["url"]) == self.origin
-                  and p.get("authChallenge", {}).get("source") == "Server" and not getattr(self, "_answered", 0) > 1)
-        self._answered = getattr(self, "_answered", 0) + 1
+        ours = bool(self.cred and self.origin and _origin_of(p["request"]["url"]) == self.origin
+                    and p.get("authChallenge", {}).get("source") == "Server")
+        if ours:
+            self.challenges += 1
+        ok = ours and self.challenges <= 2  # the second try covers one retry; then give up rather than hammer a login
         resp = ({"response": "ProvideCredentials", "username": self.cred[0], "password": self.cred[1]} if ok
                 else {"response": "CancelAuth"})
         try:
@@ -227,6 +236,7 @@ async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800
         await _goto(s, sid, url)
         if login:
             await _sign_in(s, sid, login, url)
+            await _basic_fallback(s, sid, url)
         await asyncio.sleep(max(0.0, min(wait, 10.0)))
         return s, sid, ctx
     except BaseException:
@@ -264,7 +274,7 @@ async def _sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
 
     found = await ev(_FIND)
     if not found or not found.get("found"):
-        s.login_status = "no password box was showing, so nothing was typed (basic-auth pop-up answered if one appeared)"
+        s.login_status = "no password box was showing, so nothing was typed"
         return
     if _origin_of(found["origin"]) != login["origin"]:
         s.login_status = "the page is not at the saved address, so nothing was typed"
@@ -289,6 +299,28 @@ async def _sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
         await _goto(s, sid, target)  # land on the page that was asked for
     again = await ev(_FIND)
     s.login_status = ("signed in" if not (again and again.get("found")) else "a password box is still showing, so the sign-in may have failed (wrong password?)")
+
+
+def _doc_status(s: _Session):
+    st = None
+    for e in s.events:
+        p = e.get("params", {})
+        if e.get("method") == "Network.responseReceived" and p.get("type") == "Document":
+            st = p["response"]["status"]
+    return st
+
+
+async def _basic_fallback(s: _Session, sid: str, url: str) -> None:
+    """Some sites answer 401 without a sign-in challenge. Send the saved login up front, to the saved address only."""
+    if s.challenges == 0 and _doc_status(s) == 401 and s.cred and any(s.cred):
+        s.preauth = True
+        await _goto(s, sid, url)
+        s.login_status = ("signed in (the site answered 401 without asking, so the saved login was sent up front)"
+                          if _doc_status(s) != 401 else
+                          "the site refused the saved login (401), and it never asked for one the normal way. Check the saved username and password")
+    elif s.challenges:
+        s.login_status = ("signed in (answered the browser sign-in pop-up)" if _doc_status(s) != 401 else
+                          "the site asked for a sign-in and refused the saved username and password (401). Check them on the Saved logins page")
 
 
 async def close(s: _Session, ctx) -> None:
@@ -332,7 +364,7 @@ def _summary(s: _Session) -> dict:
         m, p = e.get("method"), e.get("params", {})
         if "blocked" in e:
             blocked.append(e["blocked"])
-        elif m == "Network.responseReceived" and p.get("type") == "Document" and status is None:
+        elif m == "Network.responseReceived" and p.get("type") == "Document":
             status = p["response"]["status"]
         elif m == "Network.loadingFailed" and "BLOCKED_BY_CLIENT" not in str(p.get("errorText")) and not p.get("blockedReason"):
             failed.append(f"{p.get('errorText')} ({p.get('type')})")

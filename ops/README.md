@@ -64,9 +64,9 @@ and `browse_logins` to list the nicknames.
 
 - Stored only in the approver's data volume (`logins.json`, mode 600). Never shown back on a page, never in the audit log
   (only nicknames are logged). Add the same nickname again to replace one; delete from the same page.
-- Handles both a page with a password box and a browser sign-in pop-up (HTTP basic auth).
+- Handles both a page with a password box and a browser sign-in pop-up (HTTP basic auth). A site that answers a bare 401 without asking is retried with the saved login sent up front, to the saved address only. The report's `login` field says which happened, including "the site asked for a sign-in and refused the saved username and password".
 - The password is typed only when the page is at the saved address (so not after a redirect somewhere else) and only for
   addresses inside the home network. After sign-in the browser sends no request except page loads, so it cannot press
   buttons that change things. Each look uses a fresh private browser that is discarded afterwards.
 - The password is blanked out of any text handed back to Claude.
-- Tests: `python test_logins.py`.
+- Tests: `python test_logins.py`, `python test_startup.py` (imports the connector, catches crash-on-start), `python test_basic_auth.py` (needs a headless Chrome; skipped otherwise).
