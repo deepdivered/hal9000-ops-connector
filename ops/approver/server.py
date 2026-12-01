@@ -243,6 +243,12 @@ def auto_active() -> bool:
 
 
 def touches_protected(command: str) -> bool:
+    """Auto-approve still waits for a tap when a command runs Docker on a protected container.
+    Just mentioning the name (a folder like /opt/ubooquity-companion, a Caddyfile path) does not count."""
+    if STATE.get("auto_protected"):
+        return False
+    if not re.search(r"\bdocker\b", command):
+        return False
     return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", command) for n in PROTECTED)
 
 
@@ -278,6 +284,8 @@ def api_create(body: dict):
             r.update(status="approved", auto="mode", expires=int(time.time()) + TTL)
             r["token"] = sign(rid, r["expires"], cmd)
             audit("auto_approved_by_mode", id=rid, command=cmd)
+        if r["status"] == "pending" and auto_active() and touches_protected(cmd):
+            r["warnings"].append("Auto-approve is on, but this waits for your tap because it runs Docker on a protected container.")
         REQS[rid] = r
         audit("requested", id=rid, command=cmd, reason=reason, undo=undo, auto=r["auto"])
         save()
@@ -400,14 +408,15 @@ def render_main(csrf: str) -> bytes:
     dock = ""
     if auto_on:
         left = max(0, int(STATE["auto_until"] - time.time()))
+        prot = "" if STATE.get("auto_protected") else ", except Docker on protected containers"
         when = "until you turn it off" if left > 86400 * 30 else f"{left // 3600}h {left % 3600 // 60}m left"
-        bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking, except protected containers."
+        bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking{prot}. If the approver restarts, it turns off."
                 f"<form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button>Turn auto-approve off now</button></form></div>")
     elif not killed:
         opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "until I turn it off")])
         parts.append(f"<details class=card><summary><b>Auto-approve</b> (off)</summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
-                     f"The kill switch always wins, and protected containers still ask.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
-                     f"<select name=minutes>{opts}</select><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
+                     f"The kill switch always wins. Docker commands on protected containers still ask, unless you tick the box.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
+                     f"<select name=minutes>{opts}</select><label class=muted><input type=checkbox name=prot value=1 style='width:auto;min-height:0;margin-right:8px'>Also auto-approve Docker commands on protected containers</label><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
     if not pend:
         parts.append("<p class=muted>Nothing waiting for you.</p>")
     for r in sorted(pend, key=lambda r: r["created"]):
@@ -607,6 +616,7 @@ class UI(BaseHTTPRequestHandler):
             if mins in (15, 60, 240, -1):
                 with LOCK:
                     STATE["auto_until"] = now + (mins * 60 if mins > 0 else 86400 * 365)
+                    STATE["auto_protected"] = d.get("prot") == "1"
                     audit("auto_on", minutes=mins); save()
             return self._redirect()
         if self.path == "/auto-off":
