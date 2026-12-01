@@ -231,7 +231,8 @@ def render_main(csrf: str) -> bytes:
             parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code></div>")
     if not killed:
         parts.append(f"<form method=post action=/kill><input type=hidden name=csrf value={csrf}><button class=kill>Kill switch: refuse everything</button></form>")
-    return page("".join(parts))
+    # The main page has no text boxes, so it can safely reload itself to show new requests.
+    return page("<meta http-equiv=refresh content=5>" + "".join(parts))
 
 
 def form(data: bytes) -> dict:
