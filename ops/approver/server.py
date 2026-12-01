@@ -61,6 +61,27 @@ def save():
     os.replace(tmp, os.path.join(DATA_DIR, "state.json"))
 
 
+AUTO_MAX = 86400  # auto-approve never lasts longer than 24 hours, even across restarts
+
+
+def restore_auto(now=None):
+    """After a restart, keep a still-running auto-approve, but never past its end time,
+    never beyond 24 hours from now, and never while the kill switch is on."""
+    now = time.time() if now is None else now
+    until = STATE.get("auto_until", 0) or 0
+    STATE["auto_carried"] = False
+    if until <= now:
+        STATE["auto_until"] = 0
+        return
+    if STATE.get("killed"):
+        STATE["auto_until"] = 0
+        audit("auto_not_restored", why="kill switch is on")
+        return
+    STATE["auto_until"] = min(until, now + AUTO_MAX)
+    STATE["auto_carried"] = True
+    audit("auto_restored", seconds_left=int(STATE["auto_until"] - now), protected_too=bool(STATE.get("auto_protected")))
+
+
 def load():
     try:
         with open(os.path.join(DATA_DIR, "state.json")) as f:
@@ -69,7 +90,7 @@ def load():
         STATE.update(d.get("state", {}))
     except (OSError, ValueError):
         pass
-    STATE["auto_until"] = 0  # a restart always turns auto-approve off
+    restore_auto()
     try:
         with open(os.path.join(DATA_DIR, "push.json")) as f:
             PUSH_SUBS.extend(json.load(f))
@@ -524,11 +545,12 @@ def render_main(csrf: str) -> bytes:
     if auto_on:
         left = max(0, int(STATE["auto_until"] - time.time()))
         prot = "" if STATE.get("auto_protected") else ", except Docker on protected containers"
-        when = "until you turn it off" if left > 86400 * 30 else f"{left // 3600}h {left % 3600 // 60}m left"
-        bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking{prot}. If the approver restarts, it turns off."
+        when = f"{left // 3600}h {left % 3600 // 60}m left"
+        carried = " It carried over a restart of the approver." if STATE.get("auto_carried") else ""
+        bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking{prot}.{carried}"
                 f"<form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button>Turn auto-approve off now</button></form></div>")
     elif not killed:
-        opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "until I turn it off")])
+        opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "24 hours, or until I turn it off")])
         auto_html = (f"<details class=card><summary><span><b>Auto-approve</b> (off)</span></summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
                      f"The kill switch always wins. Docker commands on protected containers still ask, unless you tick the box.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
                      f"<select name=minutes>{opts}</select><label class=muted><input type=checkbox name=prot value=1 style='width:auto;min-height:0;margin-right:8px'>Also auto-approve Docker commands on protected containers</label><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
@@ -751,13 +773,14 @@ class UI(BaseHTTPRequestHandler):
                 mins = 0
             if mins in (15, 60, 240, -1):
                 with LOCK:
-                    STATE["auto_until"] = now + (mins * 60 if mins > 0 else 86400 * 365)
+                    STATE["auto_until"] = now + (mins * 60 if mins > 0 else AUTO_MAX)
+                    STATE["auto_carried"] = False
                     STATE["auto_protected"] = d.get("prot") == "1"
                     audit("auto_on", minutes=mins); save()
             return self._redirect()
         if self.path == "/auto-off":
             with LOCK:
-                STATE["auto_until"] = 0; audit("auto_off"); save()
+                STATE["auto_until"] = 0; STATE["auto_carried"] = False; audit("auto_off"); save()
             return self._redirect()
         if self.path == "/undo":
             with LOCK:
