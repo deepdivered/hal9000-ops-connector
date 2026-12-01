@@ -344,6 +344,13 @@ form button:only-child{width:100%;margin-top:8px}
 .ok{background:var(--ok);color:#fff}.no{background:var(--no);color:#fff}
 .warn{background:var(--warnbg);color:var(--warn);padding:8px 10px;border-radius:8px;margin:6px 0;font-size:15px}
 .muted{color:var(--mute);font-size:15px}
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start;margin:12px 0}
+.tools .card{margin:0;padding:12px}
+.tools details[open]{grid-column:1/-1}
+.tools .logins{grid-column:2;display:block;text-decoration:none;color:inherit;text-align:center}
+.tools details+.logins{grid-column:auto}
+.tools summary{min-height:44px;display:flex;align-items:center;list-style:none}
+.tools summary::-webkit-details-marker{display:none}
 summary{cursor:pointer;overflow-wrap:anywhere;min-height:32px;list-style-position:inside}
 h3{margin:18px 0 4px;font-size:16px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
 .dock{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:1px solid var(--line);
@@ -513,6 +520,7 @@ def render_main(csrf: str) -> bytes:
         bar += (f"<div class=bar><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill>"
                 f"<input type=hidden name=csrf value={csrf}><button>Turn kill switch off</button></form></div>")
     dock = ""
+    auto_html = ""
     if auto_on:
         left = max(0, int(STATE["auto_until"] - time.time()))
         prot = "" if STATE.get("auto_protected") else ", except Docker on protected containers"
@@ -521,7 +529,7 @@ def render_main(csrf: str) -> bytes:
                 f"<form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button>Turn auto-approve off now</button></form></div>")
     elif not killed:
         opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "until I turn it off")])
-        parts.append(f"<details class=card><summary><b>Auto-approve</b> (off)</summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
+        auto_html = (f"<details class=card><summary><span><b>Auto-approve</b> (off)</span></summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
                      f"The kill switch always wins. Docker commands on protected containers still ask, unless you tick the box.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
                      f"<select name=minutes>{opts}</select><label class=muted><input type=checkbox name=prot value=1 style='width:auto;min-height:0;margin-right:8px'>Also auto-approve Docker commands on protected containers</label><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
     if not pend:
@@ -555,13 +563,12 @@ def render_main(csrf: str) -> bytes:
                 f"<details class='card muted'><summary>{e(tag)}: {e(title)}</summary>"
                 f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
                 f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
-    with LOCK:
-        n_logins = len(LOGINS)
-    parts.append(f"<a href=/logins style='text-decoration:none'><div class=card style='display:flex;justify-content:space-between;align-items:center;gap:12px;color:inherit'>"
-                 f"<span><b>Saved logins</b><br><span class=muted>For Claude's browser &middot; {n_logins} saved</span></span>"
-                 f"<span class=ok style='padding:10px 16px;border-radius:12px;font-weight:600'>Open</span></div></a>")
     parts.append(PUSH_BOX)
     parts.append(dock)
+    with LOCK:
+        n_logins = len(LOGINS)
+    parts.insert(0, f"<div class=tools>{auto_html}<a class='card logins' href=/logins><b>Saved logins</b><br>"
+                    f"<span class=muted>{n_logins} saved &middot; Open</span></a></div>")
     parts.insert(0, head.replace("{BAR}", bar))
     parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
     return page("".join(parts))
