@@ -164,6 +164,18 @@ try:
     check("full reason is inside the entry", lng in pg)
     check("page does not reload while a detail is open", "details[open]" in pg)
 
+    # 5f. connector waits for the tap instead of making Ed type "approved"
+    w1 = api.post("/api/requests", json={"command": "touch /tmp/w1", "reason": "t", "undo": "rm /tmp/w1"}).json()["id"]
+    w2 = api.post("/api/requests", json={"command": "touch /tmp/w2", "reason": "t", "undo": "rm /tmp/w2"}).json()["id"]
+    ui.post("/decide", data={"csrf": csrf, "id": w2, "do": "deny"})
+    snippet = ("import json,sys,time,shell;t=time.time();a=shell.wait(sys.argv[1],3);b=shell.wait(sys.argv[2],3);"
+               "print(json.dumps([a,b,round(time.time()-t)]))")
+    p = subprocess.run([sys.executable, "-c", snippet, w1, w2], cwd=HERE, capture_output=True, text=True,
+                       env={**os.environ, "APPROVER_URL": "http://127.0.0.1:18080", "INTERNAL_TOKEN": TOK})
+    a, b, took = json.loads(p.stdout.strip().splitlines()[-1])
+    check("wait returns pending with a note after the time limit", a["status"] == "pending" and "command_status" in a["note"])
+    check("wait returns right away when denied", b["status"] == "denied" and 3 <= took <= 6)
+
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})
     check("kill switch denies pending", api.get(f"/api/requests/{rid}").json()["status"] == "denied")

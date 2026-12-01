@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 
 import httpx
 
@@ -114,3 +115,16 @@ def advance(rid: str) -> dict:
             _post(f"/api/requests/{rid}/result", res)
             return {"id": rid, "status": "executed", "result": res}
         return st
+
+
+def wait(rid: str, seconds: int = 50) -> dict:
+    """Like advance(), but if Ed has not answered yet, keep checking for a while so he never has to tell Claude 'approved'.
+    Stops early when the request is approved (and runs), denied or expired."""
+    deadline = time.time() + max(0, seconds)
+    while True:
+        st = advance(rid)
+        if st.get("status") != "pending" or time.time() >= deadline:
+            if st.get("status") == "pending":
+                st["note"] = "Still waiting for Ed to tap Approve. Call command_status again to keep waiting."
+            return st
+        time.sleep(2)
