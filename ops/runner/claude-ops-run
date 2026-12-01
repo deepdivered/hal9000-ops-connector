@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Host-side command runner for the hal9000 ops connector.
+
+Runs on hal9000 as root, started by sshd as the forced command of the claude-ops key
+(`sudo /usr/local/sbin/claude-ops-run`). It reads one JSON object from stdin:
+    {"id": ..., "command": ..., "expires": ..., "token": ...}
+and runs the command ONLY if:
+  * /etc/claude-ops/DISABLED does not exist (kill switch),
+  * the token is the HMAC of this exact id, expiry and command text, made with the secret in
+    /etc/claude-ops/secret (so only the approval service can have produced it),
+  * the approval has not expired,
+  * this id has not been used before (single use).
+The command then runs as user claude-ops with `bash -c`, a 5 minute limit and capped output.
+It prints one JSON object (exit_code, stdout, stderr) and appends to the audit log.
+"""
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import time
+
+CONF = os.environ.get("CLAUDE_OPS_CONF", "/etc/claude-ops")
+STATE = os.environ.get("CLAUDE_OPS_STATE", "/var/lib/claude-ops")
+LOG = os.environ.get("CLAUDE_OPS_LOG", "/var/log/claude-ops/audit.jsonl")
+RUN_AS = os.environ.get("CLAUDE_OPS_RUN_AS", "claude-ops")
+TIMEOUT = 300
+CAP = 20000
+
+
+def audit(event, **kw):
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, **kw}) + "\n")
+    except OSError:
+        pass
+
+
+def refuse(why, **kw):
+    audit("refused", why=why, **kw)
+    print(json.dumps({"refused": why}))
+    sys.exit(3)
+
+
+def main():
+    if os.path.exists(os.path.join(CONF, "DISABLED")):
+        refuse("kill switch is on")
+    try:
+        req = json.loads(sys.stdin.read(20000))
+        rid, cmd, exp, tok = str(req["id"]), str(req["command"]), int(req["expires"]), str(req["token"])
+    except (ValueError, KeyError, TypeError):
+        refuse("bad request")
+    if not rid.isalnum() or len(rid) > 64:
+        refuse("bad id")
+    try:
+        secret = open(os.path.join(CONF, "secret")).read().strip().encode()
+    except OSError:
+        refuse("no secret file")
+    good = hmac.new(secret, f"{rid}\n{exp}\n{cmd}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(good, tok):
+        refuse("signature does not match this exact command", id=rid)
+    if time.time() > exp:
+        refuse("approval expired", id=rid)
+    os.makedirs(os.path.join(STATE, "used"), mode=0o700, exist_ok=True)
+    try:
+        os.close(os.open(os.path.join(STATE, "used", rid), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        refuse("this approval was already used", id=rid)
+    audit("run", id=rid, command=cmd)
+    argv = ["/bin/bash", "-c", cmd]
+    if os.geteuid() == 0 and RUN_AS:
+        argv = ["runuser", "-u", RUN_AS, "--"] + argv
+    try:
+        p = subprocess.run(argv, capture_output=True, timeout=TIMEOUT, cwd="/tmp", stdin=subprocess.DEVNULL)
+        out = {"exit_code": p.returncode, "stdout": p.stdout.decode("utf-8", "replace")[-CAP:],
+               "stderr": p.stderr.decode("utf-8", "replace")[-CAP:]}
+    except subprocess.TimeoutExpired:
+        out = {"exit_code": 124, "stdout": "", "stderr": f"Stopped after {TIMEOUT} seconds."}
+    audit("done", id=rid, exit_code=out["exit_code"])
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
