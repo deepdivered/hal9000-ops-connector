@@ -16,6 +16,7 @@ Settings (environment variables):
   APPROVAL_TTL     seconds an approval stays usable (default 600)
   DATA_DIR         where state and the audit log live (default /data)
 """
+import base64
 import hashlib
 import hmac
 import html
@@ -68,6 +69,101 @@ def load():
         STATE.update(d.get("state", {}))
     except (OSError, ValueError):
         pass
+    try:
+        with open(os.path.join(DATA_DIR, "push.json")) as f:
+            PUSH_SUBS.extend(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+# ---------- phone notifications (web push) ----------
+# The notification only says "a command is waiting". It never carries the command or any result.
+PUSH_SUBS: list[dict] = []
+PUSH_HOSTS = ("fcm.googleapis.com", ".push.apple.com", "updates.push.services.mozilla.com", ".notify.windows.com")
+VAPID_SUB = os.environ.get("VAPID_SUB", "mailto:noreply@example.com")
+PUSH_DRY = os.environ.get("PUSH_DRY_RUN") == "1"  # tests: record instead of sending
+
+
+def vapid_path() -> str:
+    return os.path.join(DATA_DIR, "vapid_private.pem")
+
+
+def vapid_public() -> str:
+    """Public half of this server's push key (made on first use, private half stays in /data)."""
+    from cryptography.hazmat.primitives import serialization
+    from py_vapid import Vapid
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if os.path.exists(vapid_path()):
+        v = Vapid.from_file(vapid_path())
+    else:
+        v = Vapid()
+        v.generate_keys()
+        v.save_key(vapid_path())
+        os.chmod(vapid_path(), 0o600)
+    raw = v.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def save_subs():
+    tmp = os.path.join(DATA_DIR, "push.tmp")
+    with open(tmp, "w") as f:
+        json.dump(PUSH_SUBS, f)
+    os.replace(tmp, os.path.join(DATA_DIR, "push.json"))
+
+
+def notify_waiting():
+    """Tell Ed's phone a command is waiting. Runs in the background; failures never block a request."""
+    if not PUSH_SUBS:
+        return
+
+    def run():
+        if PUSH_DRY:
+            audit("push_dry_run", n=len(PUSH_SUBS))
+            return
+        try:
+            from pywebpush import WebPushException, webpush
+        except ImportError:
+            audit("push_failed", error="library missing")
+            return
+        dead = []
+        for s in list(PUSH_SUBS):
+            try:
+                webpush(subscription_info=s, data=None, vapid_private_key=vapid_path(),
+                        vapid_claims={"sub": VAPID_SUB}, ttl=600)
+                audit("push_sent")
+            except WebPushException as e:
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                audit("push_failed", status=code)
+                if code in (404, 410):
+                    dead.append(s)
+            except Exception as e:
+                audit("push_failed", error=e.__class__.__name__)
+        if dead:
+            with LOCK:
+                PUSH_SUBS[:] = [s for s in PUSH_SUBS if s not in dead]
+                save_subs()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def add_sub(sub) -> bool:
+    from urllib.parse import urlparse
+    try:
+        ep, keys = sub["endpoint"], sub["keys"]
+        u = urlparse(ep)
+        ok = (u.scheme == "https" and len(ep) < 1000 and isinstance(keys["p256dh"], str)
+              and isinstance(keys["auth"], str) and len(keys["p256dh"]) < 200 and len(keys["auth"]) < 100
+              and any(u.hostname == h or u.hostname.endswith(h) for h in PUSH_HOSTS if h) and not u.port)
+    except (KeyError, TypeError, AttributeError):
+        return False
+    if not ok:
+        return False
+    clean = {"endpoint": ep, "keys": {"p256dh": keys["p256dh"], "auth": keys["auth"]}}
+    with LOCK:
+        PUSH_SUBS[:] = [s for s in PUSH_SUBS if s["endpoint"] != ep][-4:] + [clean]
+        save_subs()
+        audit("push_subscribed")
+    return True
 
 
 def sign(req_id: str, expires: int, command: str) -> str:
@@ -157,6 +253,8 @@ def api_create(body: dict):
         REQS[rid] = r
         audit("requested", id=rid, command=cmd, reason=reason, undo=undo, auto=r["auto"])
         save()
+        if r["status"] == "pending":
+            notify_waiting()
         return 200, {"id": rid, "status": r["status"]}
 
 
@@ -205,6 +303,37 @@ def page(body: str) -> bytes:
     return f"<!doctype html>{head}<title>hal9000 approvals</title><style>{CSS}</style><main>{body}</main>".encode()
 
 
+PUSH_BOX = ("<div class=card id=pn hidden><b>Notifications</b><p class=muted>Get a silent notification here when a "
+            "command is waiting. It never shows the command.</p><button class=ok id=pnb>Turn on notifications</button>"
+            "<span class=muted id=pnm></span></div>")
+# The page reloads itself every 5 seconds to show new requests, except while the notification prompt is open.
+PUSH_JS = """let busy=false;setInterval(()=>{if(!busy)location.reload()},5000);
+(async()=>{
+ if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window))return;
+ const reg=await navigator.serviceWorker.register('/sw.js');
+ const have=await reg.pushManager.getSubscription();
+ if(have&&Notification.permission==='granted')return;
+ const box=document.getElementById('pn'),b=document.getElementById('pnb'),m=document.getElementById('pnm');
+ box.hidden=false;
+ b.onclick=async()=>{
+  busy=true;
+  try{
+   if(await Notification.requestPermission()!=='granted'){m.textContent=' Not allowed. Change it in the browser site settings.';return;}
+   const k=await (await fetch('/push/key')).text();
+   const raw=atob((k+'='.repeat((4-k.length%4)%4)).replace(/-/g,'+').replace(/_/g,'/'));
+   const s=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))});
+   const r=await fetch('/push/subscribe',{method:'POST',headers:{'content-type':'application/json','x-csrf':CSRF},body:JSON.stringify(s)});
+   if(r.ok){box.hidden=true;busy=false}else{m.textContent=' Could not save it.'}
+  }catch(e){m.textContent=' Failed: '+e.message}
+ };
+})();"""
+SW_JS = b"""self.addEventListener('push',e=>{e.waitUntil(self.registration.showNotification('hal9000',
+{body:'A command is waiting for your approval.',tag:'pending',silent:true,icon:'/icon-192.png',badge:'/icon-192.png'}))});
+self.addEventListener('notificationclick',e=>{e.notification.close();
+e.waitUntil(clients.matchAll({type:'window'}).then(l=>l.length?l[0].focus():clients.openWindow('/')))});
+"""
+
+
 def render_main(csrf: str) -> bytes:
     with LOCK:
         expire_old()
@@ -231,8 +360,9 @@ def render_main(csrf: str) -> bytes:
         for r in recent:
             tag = "auto, look-only" if r["auto"] else r["status"]
             parts.append(f"<div class='card muted'>{e(tag)}: <code>{e(r['command'][:200])}</code></div>")
-    # The main page has no text boxes, so it can safely reload itself to show new requests.
-    return page("<meta http-equiv=refresh content=5>" + "".join(parts))
+    parts.append(PUSH_BOX)
+    parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
+    return page("".join(parts))
 
 
 def form(data: bytes) -> dict:
@@ -279,6 +409,7 @@ STATIC = {
     "/icon-192.png": ("image/png", lambda: _png(192)),
     "/icon-512.png": ("image/png", lambda: _png(512)),
     "/apple-touch-icon.png": ("image/png", lambda: _png(180)),
+    "/sw.js": ("application/javascript", lambda: SW_JS),
 }
 
 
@@ -347,12 +478,25 @@ class UI(BaseHTTPRequestHandler):
             self.end_headers(); self.wfile.write(b)
             return
         sid = self._sid()
+        if path == "/push/key":
+            if not sid: return self._html(b"sign in first", 401)
+            return self._html(vapid_public().encode())
         if not sid: return self._login_page()
         self._html(render_main(SESSIONS[sid]))
 
     def do_POST(self):
         n = min(int(self.headers.get("content-length") or 0), 5000)
-        d = form(self.rfile.read(n))
+        raw = self.rfile.read(n)
+        if self.path == "/push/subscribe":
+            sid = self._sid()
+            if not sid or not hmac.compare_digest(self.headers.get("x-csrf", ""), SESSIONS[sid]):
+                return self._html(b"sign in again", 403)
+            try:
+                ok = add_sub(json.loads(raw))
+            except ValueError:
+                ok = False
+            return self._html(b"ok" if ok else b"refused", 200 if ok else 400)
+        d = form(raw)
         if self.path == "/login":
             now = time.time()
             FAILS[:] = [t for t in FAILS if now - t < 300]

@@ -19,7 +19,7 @@ conf, state = os.path.join(tmp, "conf"), os.path.join(tmp, "state")
 os.makedirs(conf)
 open(os.path.join(conf, "secret"), "w").write(SECRET)
 env = {**os.environ, "SIGNING_SECRET": SECRET, "INTERNAL_TOKEN": TOK, "APPROVE_PIN": PIN,
-       "DATA_DIR": os.path.join(tmp, "data"), "INTERNAL_PORT": "18080", "UI_PORT": "18081"}
+       "DATA_DIR": os.path.join(tmp, "data"), "PUSH_DRY_RUN": "1", "INTERNAL_PORT": "18080", "UI_PORT": "18081"}
 srv = subprocess.Popen([sys.executable, os.path.join(HERE, "approver", "server.py")], env=env)
 time.sleep(1.5)
 api = httpx.Client(base_url="http://127.0.0.1:18080", headers={"authorization": f"Bearer {TOK}"})
@@ -101,6 +101,29 @@ try:
     ic = httpx.get("http://127.0.0.1:18081/icon-192.png")
     check("icon is a real PNG", ic.status_code == 200 and ic.content[:8] == b"\x89PNG\r\n\x1a\n")
     check("page links the manifest", "manifest.webmanifest" in ui.get("/").text)
+
+    # 5c. phone notifications
+    sw = httpx.get("http://127.0.0.1:18081/sw.js")
+    check("service worker served without login", sw.status_code == 200 and b"showNotification" in sw.content)
+    check("service worker never shows the command", b"command" not in sw.content.lower().replace(b"a command is waiting", b""))
+    check("push key needs login", httpx.get("http://127.0.0.1:18081/push/key").status_code == 401)
+    key = ui.get("/push/key").text
+    check("push key is a public key", len(key) in (86, 87) and key.isascii())
+    good = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": {"p256dh": "x" * 87, "auth": "y" * 22}}
+    hdr = {"x-csrf": csrf}
+    check("subscribe needs the CSRF token", ui.post("/push/subscribe", json=good).status_code == 403)
+    check("subscribe refuses unknown hosts", ui.post("/push/subscribe", json={**good, "endpoint": "https://evil.example/x"}, headers=hdr).status_code == 400)
+    check("subscribe refuses plain http", ui.post("/push/subscribe", json={**good, "endpoint": "http://fcm.googleapis.com/x"}, headers=hdr).status_code == 400)
+    check("subscribe accepts a real-looking one", ui.post("/push/subscribe", json=good, headers=hdr).status_code == 200)
+    api.post("/api/requests", json={"command": "touch /tmp/zz", "reason": "t", "undo": "rm /tmp/zz"})
+    time.sleep(0.5)
+    audit_log = open(os.path.join(tmp, "data", "audit.jsonl")).read()
+    check("a waiting command triggers a push", "push_dry_run" in audit_log)
+    n1 = audit_log.count("push_dry_run")
+    api.post("/api/requests", json={"command": "ls /tmp", "reason": "t", "undo": ""})
+    time.sleep(0.5)
+    check("look-only commands do not push", open(os.path.join(tmp, "data", "audit.jsonl")).read().count("push_dry_run") == n1)
+    check("page has the notification button and refresh", "pnb" in ui.get("/").text and "location.reload" in ui.get("/").text)
 
     # 6. kill switch
     ui.post("/kill", data={"csrf": csrf})

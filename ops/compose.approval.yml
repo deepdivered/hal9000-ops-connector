@@ -79,7 +79,7 @@ services:
       PROTECTED: caddy,ubooquity-companion,Ubooquity
     volumes:
       - approver-data:/data
-    networks: [approve, ui]
+    networks: [approve, ui, egress]   # egress: only so it can send the "command waiting" notification
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -134,3 +134,4 @@ networks:
     internal: true    # connector <-> approver only
   ui:
     internal: true    # approver <-> its tailscale container only
+  egress: {}          # internet access for the approver, used only for phone notifications
