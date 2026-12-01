@@ -54,3 +54,19 @@ Lets Claude look at a web page from hal9000, for example your test site on the h
 - The block list works on the address a name resolves to when checked. A hostile page that changes its DNS answer between the check and Chrome's own lookup could slip past. For a look-only tool on your own network this is a small risk; a firewall rule on the host would close it.
 - Chrome runs with `--no-sandbox` (usual in containers) as a non-root user with no capabilities, a read-only disk, 1 GB memory and a process limit. A browser exploit would still land inside that container, which has a route to your home network.
 - Not tested on real Docker: the `chromedp/headless-shell` image's start-up flags (`command:` in the compose file) and the read-only filesystem with a non-root user. Tested here against a stand-in headless Chromium and a local test page: screenshot, text and report all work, and loopback, Docker API, SSH, blocked ports and `file://` are refused.
+
+## Saved logins for the browser
+
+Sites that need a password: Ed saves each one on the approvals phone page, under **Saved logins** (behind the PIN).
+He types a nickname (`voidspark`), the exact address (`http://192.168.1.111:8085`), a username (optional) and the password.
+Claude never sees or types any of it: it calls `browse_as_text`, `browse_as_screenshot` or `browse_as_report` with the nickname,
+and `browse_logins` to list the nicknames.
+
+- Stored only in the approver's data volume (`logins.json`, mode 600). Never shown back on a page, never in the audit log
+  (only nicknames are logged). Add the same nickname again to replace one; delete from the same page.
+- Handles both a page with a password box and a browser sign-in pop-up (HTTP basic auth).
+- The password is typed only when the page is at the saved address (so not after a redirect somewhere else) and only for
+  addresses inside the home network. After sign-in the browser sends no request except page loads, so it cannot press
+  buttons that change things. Each look uses a fresh private browser that is discarded afterwards.
+- The password is blanked out of any text handed back to Claude.
+- Tests: `python test_logins.py`.
