@@ -189,6 +189,10 @@ def is_read_only(command: str) -> bool:
         return False
     if not argv:
         return False
+    if argv[:2] == ["sudo", "docker"]:  # claude-ops is not in the docker group, so Docker looks go through sudo
+        if "inspect" in argv[2:4]:  # raw inspect can show secrets in container settings: needs a tap
+            return False
+        argv = argv[1:]
     cmd, rest = argv[0], argv[1:]
     if cmd in PLAIN_READ:
         return True

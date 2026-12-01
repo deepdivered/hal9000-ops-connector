@@ -60,6 +60,14 @@ try:
         s = api.post("/api/requests", json={"command": c, "reason": "t", "undo": ""}).json()["status"]
         check(f"needs a tap: {c!r}", s == "pending")
 
+    sys.path.insert(0, os.path.join(HERE, "approver"))
+    from server import is_read_only  # classifier only; no server side effects on import
+    for c, want in [("sudo docker ps", True), ("sudo docker logs --tail 20 caddy", True), ("sudo docker inspect caddy", False),
+                    ("sudo docker network inspect bridge", False), ("sudo docker rm -f caddy", False),
+                    ("sudo docker compose up -d", False), ("sudo -u root docker ps", False), ("sudo ls", False),
+                    ("sudo docker logs -f web", False)]:
+        check(f"classifier: {c!r} look-only={want}", is_read_only(c) == want)
+
     # 3. approve a change on the phone page, then run
     marker = os.path.join(tmp, "marker")
     cmd = f"touch {marker} && echo done"
