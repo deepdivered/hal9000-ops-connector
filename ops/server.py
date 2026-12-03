@@ -69,12 +69,15 @@ SHELL_NOTE += (
     "\nLOGINS: whenever a page shows a sign-in or login screen, first call browse_logins to check for a saved "
     "login for that site. If one exists, reopen the page with tab_open site=<nickname> instead of asking Ed or "
     "typing anything. Only ask Ed when no saved login fits or the site needs a code or Google sign-in."
+    "\nFILES: pool_list, pool_upload and pool_download move small files in and out of the downloads folder of Ed's drive "
+    "pool (/srv/mergerfs/storage/storage/downloads). They cannot reach anywhere else. For another place on hal9000, "
+    "upload into downloads first and then use run_command to copy it, which needs Ed's Approve tap."
 )
 
 server = MCPServer(
     name="hal9000-ops",
     instructions=SHELL_NOTE if shell.ENABLED else READ_ONLY_NOTE,
-    version="0.4.0",
+    version="0.5.0",
 )
 
 
@@ -264,6 +267,9 @@ if shell.ENABLED:
 
 import browser_control
 browser_control.register(server, Image, _j)
+
+import pool_files
+pool_files.register(server, _j)
 
 
 allowed_hosts = ["127.0.0.1:*", "localhost:*"]
