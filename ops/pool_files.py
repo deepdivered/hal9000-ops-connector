@@ -235,13 +235,24 @@ def register(server, _j):
         """List a folder in the downloads folder of Ed's drive pool (hidden files left out)."""
         return safe(list_dir, path)
 
-    @server.tool()
+    UPLOAD_DOC = (
+        "Save a file into the downloads folder of Ed's drive pool, in one call or in chunks. `path` is the file's path inside "
+        "downloads (folders are created). `data` is base64 (or plain text when encoding is \"text\"), at most 256 KB per call. "
+        "For a bigger file send chunks in order: the first with offset 0 and final false, each next one with offset set to the "
+        "bytes already sent, and final true on the last; the file only appears when final is true. The answer includes the "
+        "file's sha256 to compare with the original. An existing file is never replaced unless overwrite is true."
+    )
+    DOWNLOAD_DOC = (
+        "Read a file from the downloads folder of Ed's drive pool, `length` bytes (max 256 KB) from `offset`, as base64 or, "
+        "when as_text is true, UTF-8 text. For a bigger file call again with next_offset until eof is true; the last answer "
+        "includes the whole file's sha256."
+    )
+
+    @server.tool(description=UPLOAD_DOC + NOTE)
     def pool_upload(path: str, data: str, offset: int = 0, final: bool = True, overwrite: bool = False,
                     encoding: str = "base64") -> str:
-        """Save a file into the downloads folder of Ed's drive pool, in one call or in chunks. `path` is the file's path inside downloads (folders are created). `data` is base64 (or plain text when encoding is "text"), at most 256 KB per call. For a bigger file send chunks in order: the first with offset 0 and final false, each next one with offset set to the bytes already sent, and final true on the last; the file only appears when final is true. The answer includes the file's sha256 to compare with the original. An existing file is never replaced unless overwrite is true.""" + NOTE
         return safe(upload_chunk, path, data, offset, final, overwrite, encoding)
 
-    @server.tool()
+    @server.tool(description=DOWNLOAD_DOC + NOTE)
     def pool_download(path: str, offset: int = 0, length: int = 65536, as_text: bool = False) -> str:
-        """Read a file from the downloads folder of Ed's drive pool, `length` bytes (max 256 KB) from `offset`, as base64 or, when as_text is true, UTF-8 text. For a bigger file call again with next_offset until eof is true; the last answer includes the whole file's sha256.""" + NOTE
         return safe(download_chunk, path, offset, length, as_text)
