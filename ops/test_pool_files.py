@@ -15,6 +15,7 @@ os.environ["POOL_DIR"] = pool
 os.environ["POOL_HOST_DIR"] = "/srv/pool/downloads"
 
 import pool_files as p  # noqa: E402
+import pool_outside as po  # noqa: E402
 
 failed = 0
 
@@ -96,14 +97,14 @@ check("list of link folder refused", refused(p.list_dir, "link"))
 
 # --- delete inside downloads, and outside-path command rules ---
 p.upload_chunk("del/x.txt", b64(b"x"))
-check("delete needs recursive for folder with files", refused(p.delete_path, "del"))
-check("delete file", p.delete_path("del/x.txt")["deleted"] == "downloads/del/x.txt")
-check("delete folder", "deleted" in p.delete_path("del"))
-check("delete refuses root", refused(p.delete_path, ""))
-check("delete refuses link out", refused(p.delete_path, "link/pw.txt"))
+check("delete needs recursive for folder with files", refused(po.delete_path, "del"))
+check("delete file", po.delete_path("del/x.txt")["deleted"] == "downloads/del/x.txt")
+check("delete folder", "deleted" in po.delete_path("del"))
+check("delete refuses root", refused(po.delete_path, ""))
+check("delete refuses link out", refused(po.delete_path, "link/pw.txt"))
 for bad in ["relative/x", "/a/../etc/passwd", "/x\ny"]:
-    check(f"host_path refuses {bad!r}", refused(p.host_path, bad))
-check("push refuses dest in downloads", refused(p.cmd_push, "", "a", "/srv/pool/downloads/y", False))
-check("fetch command has deny list", "*.pem" in p.cmd_fetch("/etc/hostname")[0])
+    check(f"host_path refuses {bad!r}", refused(po.host_path, bad))
+check("push refuses dest in downloads", refused(po.cmd_push, "", "a", "/srv/pool/downloads/y", False))
+check("fetch command has deny list", "*.pem" in po.cmd_fetch("/etc/hostname")[0])
 print("all good" if not failed else f"{failed} failed")
 raise SystemExit(1 if failed else 0)
