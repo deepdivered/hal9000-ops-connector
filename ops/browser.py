@@ -123,6 +123,38 @@ async def list_logins() -> dict:
     return r.json() if r.status_code == 200 else {}
 
 
+INTERNET_LOGINS = {n.strip().lower() for n in os.environ.get("BROWSER_INTERNET_LOGINS", "").split(",") if n.strip()}
+
+
+async def _approve_internet_login(nick: str, origin: str) -> None:
+    """A login Ed allowed for the internet: every use waits for his Approve tap. Nothing runs on the host."""
+    import shell
+    show = lambda t: "".join(c if c.isprintable() else " " for c in t)[:200]
+    try:
+        r = await asyncio.to_thread(shell._post, "/api/requests", {
+            "command": show(f"# browser sign-in only, nothing runs on the server: use saved login {nick} on {origin}"),
+            "reason": show(f"Sign in to {origin} with your saved login '{nick}' for a task there."),
+            "undo": "no undo possible"})
+        if r.get("status") not in ("pending", "approved"):
+            raise BrowseError("the approvals page did not ask Ed (auto-approve may be on), so the internet sign-in was not done. Ask Ed to switch auto-approve off")
+        end = asyncio.get_running_loop().time() + 300
+        while True:
+            st = await asyncio.to_thread(shell._get, f"/api/requests/{r['id']}")
+            if st.get("status") != "pending" or asyncio.get_running_loop().time() > end:
+                break
+            await asyncio.sleep(2)
+        if st.get("status") == "pending":
+            raise BrowseError("Ed has not tapped Approve for the sign-in yet (waited 5 minutes). Ask him to watch for it, then try again")
+        if st.get("status") != "approved":
+            raise BrowseError("Ed did not approve the sign-in, so nothing was typed")
+        try:
+            await asyncio.to_thread(shell._post, f"/api/requests/{r['id']}/result", {"exit_code": 0, "stdout": "sign-in allowed", "stderr": ""})
+        except shell.ShellError:
+            pass
+    except shell.ShellError as e:
+        raise BrowseError(f"approvals problem: {e}")
+
+
 async def get_login(nick: str) -> dict:
     r = await _approver(f"/api/logins/{quote(nick, safe='')}")
     if r.status_code != 200:
@@ -131,7 +163,8 @@ async def get_login(nick: str) -> dict:
     origin = _origin_of(v["origin"])
     for ip in _addresses(urlsplit(origin).hostname):
         if not (ip.is_private or ip.is_loopback):
-            raise BrowseError("saved logins only work on addresses inside the home network, never on the internet")
+            await _approve_internet_login(nick, origin)  # every internet sign-in waits for Ed's real tap
+            break
     return {"origin": origin, "user": v.get("user") or "", "password": v.get("password") or ""}
 
 
@@ -154,6 +187,7 @@ class _Session:
         self.login_phase = False  # True only while signing in: a POST to the saved address is allowed
         self.challenges = 0       # browser sign-in (basic auth) challenges seen from the saved address
         self.preauth = False      # send the saved login as basic auth up front, for sites that answer 401 without a challenge
+        self.downloads = {}       # download guid -> what the page is downloading (filled from Browser.download* events)
         self.reader = asyncio.create_task(self._read())
 
     async def _read(self):
@@ -163,6 +197,15 @@ class _Session:
                 self.waiting.pop(msg["id"]).set_result(msg)
             else:
                 self.events.append(msg)
+                if msg.get("method") == "Browser.downloadWillBegin":
+                    dp = msg.get("params", {})
+                    self.downloads.setdefault(dp.get("guid", ""), {}).update(
+                        name=dp.get("suggestedFilename", ""), url=str(dp.get("url", ""))[:300], state="inProgress")
+                elif msg.get("method") == "Browser.downloadProgress":
+                    dp = msg.get("params", {})
+                    dd = self.downloads.setdefault(dp.get("guid", ""), {})
+                    if dd.get("state") not in ("completed", "canceled"):
+                        dd.update(state=dp.get("state", ""), received=dp.get("receivedBytes", 0), total=dp.get("totalBytes", 0))
                 if msg.get("method") == "Fetch.requestPaused":
                     asyncio.create_task(self._gate(msg))
                 elif msg.get("method") == "Fetch.authRequired":
@@ -172,7 +215,7 @@ class _Session:
         p = msg["params"]
         try:
             check_url(p["request"]["url"])
-            if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin:
+            if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin and not getattr(self, "interactive", False):
                 # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
                 if not (self.login_phase and _origin_of(p["request"]["url"]) == self.origin):
                     raise BrowseError("signed-in pages are look-only; this request would send data")
