@@ -93,5 +93,17 @@ check("missing file", refused(p.download_chunk, "nope.txt"))
 names = [e["name"] for e in p.list_dir("")["entries"]]
 check("listing", "docs/" in names and "big.bin" in names)
 check("list of link folder refused", refused(p.list_dir, "link"))
+
+# --- delete inside downloads, and outside-path command rules ---
+p.upload_chunk("del/x.txt", b64(b"x"))
+check("delete needs recursive for folder with files", refused(p.delete_path, "del"))
+check("delete file", p.delete_path("del/x.txt")["deleted"] == "downloads/del/x.txt")
+check("delete folder", "deleted" in p.delete_path("del"))
+check("delete refuses root", refused(p.delete_path, ""))
+check("delete refuses link out", refused(p.delete_path, "link/pw.txt"))
+for bad in ["relative/x", "/a/../etc/passwd", "/x\ny"]:
+    check(f"host_path refuses {bad!r}", refused(p.host_path, bad))
+check("push refuses dest in downloads", refused(p.cmd_push, "", "a", "/srv/pool/downloads/y", False))
+check("fetch command has deny list", "*.pem" in p.cmd_fetch("/etc/hostname")[0])
 print("all good" if not failed else f"{failed} failed")
 raise SystemExit(1 if failed else 0)
