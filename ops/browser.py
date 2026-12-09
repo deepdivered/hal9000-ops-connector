@@ -85,7 +85,12 @@ def _addresses(host: str) -> list:
 def check_url(url: str) -> None:
     """Raise BrowseError unless this URL may be opened. Applied to the page and to every request it makes."""
     parts = urlsplit(url)
-    if parts.scheme in ("data", "about", "blob"):
+    if parts.scheme == "chrome":
+        h, pth = (parts.hostname or "").lower(), (parts.path or "").lower()
+        if h in ("password-manager", "wallet") or (h == "settings" and pth.startswith(("/passwords", "/payments", "/addresses", "/autofill"))):
+            raise BrowseError("saved passwords, addresses and payment pages stay closed to Claude")
+        return
+    if parts.scheme in ("data", "about", "blob", "chrome-extension"):
         return
     if parts.scheme not in ("http", "https"):
         raise BrowseError(f"only http and https pages can be opened, not {parts.scheme or 'this'}")
@@ -217,7 +222,7 @@ class _Session:
             check_url(p["request"]["url"])
             if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin and not getattr(self, "interactive", False):
                 # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
-                if not (self.login_phase and _origin_of(p["request"]["url"]) == self.origin):
+                if not ((self.login_phase or "/auth/login_flow" in p["request"]["url"] or "/auth/token" in p["request"]["url"]) and _origin_of(p["request"]["url"]) == self.origin):
                     raise BrowseError("signed-in pages are look-only; this request would send data")
             extra = {}
             if self.preauth and self.cred and _origin_of(p["request"]["url"]) == self.origin:
@@ -266,8 +271,9 @@ async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800
     ws = await websockets.connect(await _ws_url(), max_size=32 * 1024 * 1024, open_timeout=10)
     s = _Session(ws)
     try:
-        ctx = (await s.send("Target.createBrowserContext"))["browserContextId"]
-        target = (await s.send("Target.createTarget", {"url": "about:blank", "browserContextId": ctx}))["targetId"]
+        target = (await s.send("Target.createTarget", {"url": "about:blank"}))["targetId"]
+        s.target = target
+        ctx = (await s.send("Target.getTargetInfo", {"targetId": target}))["targetInfo"].get("browserContextId")
         sid = (await s.send("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
         for m, p in (("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("Network.enable", {}),
                      ("Fetch.enable", {"patterns": [{"urlPattern": "*"}], "handleAuthRequests": True}),
@@ -299,10 +305,11 @@ async def _goto(s: _Session, sid: str, url: str) -> None:
 _FIND = """(() => {
   const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !e.disabled; };
-  const pw = [...document.querySelectorAll('input[type=password]')].filter(vis)[0];
+  const deep = (root, sel, out = []) => { root.querySelectorAll(sel).forEach(e => out.push(e)); root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deep(e.shadowRoot, sel, out); }); return out; };
+  const pw = deep(document, 'input[type=password]').filter(vis)[0];
   if (!pw) return {found: false, origin: location.origin};
-  const scope = pw.form || document;
-  const ins = [...scope.querySelectorAll('input')].filter(e => vis(e) && ['text', 'email', 'tel', ''].includes((e.getAttribute('type') || '').toLowerCase()));
+  const scope = pw.form || pw.getRootNode();
+  const ins = deep(scope, 'input').filter(e => vis(e) && ['text', 'email', 'tel', ''].includes((e.getAttribute('type') || '').toLowerCase()));
   const user = ins.filter(e => (pw.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING))
                   .pop() || ins[0] || null;
   window.__pw = pw; window.__user = user;
@@ -316,6 +323,11 @@ async def _sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
         return (await s.send("Runtime.evaluate", {"expression": expr, "returnByValue": True}, sid))["result"].get("value")
 
     found = await ev(_FIND)
+    for _ in range(50):
+        if found and found.get("found"):
+            break
+        await asyncio.sleep(0.2)
+        found = await ev(_FIND)
     if not found or not found.get("found"):
         s.login_status = "no password box was showing, so nothing was typed"
         return
@@ -368,8 +380,8 @@ async def _basic_fallback(s: _Session, sid: str, url: str) -> None:
 
 async def close(s: _Session, ctx) -> None:
     try:
-        if ctx:
-            await s.send("Target.disposeBrowserContext", {"browserContextId": ctx})
+        if getattr(s, "target", None):
+            await s.send("Target.closeTarget", {"targetId": s.target})
     except Exception:
         pass
     s.reader.cancel()

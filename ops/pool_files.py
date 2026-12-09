@@ -1,4 +1,4 @@
-"""Move files in and out of the downloads folder of Ed's drive pool.
+"""Move files in and out of the connector downloads folder (the tmp/ folder in hal9000-ops on the server, not Ed's drive pool).
 
 Tools: pool_list, pool_upload, pool_download. They only ever touch the downloads folder
 (POOL_DIR, which the compose file mounts from /srv/mergerfs/storage/storage/downloads):
@@ -216,7 +216,7 @@ def download_chunk(path: str, offset: int = 0, length: int = 65536, as_text: boo
 
 
 NOTE = (
-    " Works only inside the downloads folder of Ed's drive pool on hal9000 (/srv/mergerfs/storage/storage/downloads, "
+    " Works only inside the connector downloads folder (the tmp/ folder in hal9000-ops on the server, not Ed's drive pool) on hal9000 (host path /portainer/Files/AppData/Config/hal9000-ops/tmp, "
     "written as downloads/... or a path relative to it); these byte-moving tools cannot reach anything outside it. For other places on hal9000 use "
     "pool_outside_list, pool_fetch and pool_push (they wait for Ed's Approve tap). "
     "File bytes pass through your own context, so this suits small files (documents, images, scripts), not large media."
@@ -236,18 +236,18 @@ def register(server, _j):
 
     @server.tool()
     def pool_list(path: str = "") -> str:
-        """List a folder in the downloads folder of Ed's drive pool (hidden files left out)."""
+        """List a folder in the connector downloads folder (the tmp/ folder in hal9000-ops on the server, not Ed's drive pool) (hidden files left out)."""
         return safe(list_dir, path)
 
     UPLOAD_DOC = (
-        "Save a file into the downloads folder of Ed's drive pool, in one call or in chunks. `path` is the file's path inside "
+        "Save a file into the connector downloads folder (the tmp/ folder in hal9000-ops on the server, not Ed's drive pool), in one call or in chunks. `path` is the file's path inside "
         "downloads (folders are created). `data` is base64 (or plain text when encoding is \"text\"), at most 256 KB per call. "
         "For a bigger file send chunks in order: the first with offset 0 and final false, each next one with offset set to the "
         "bytes already sent, and final true on the last; the file only appears when final is true. The answer includes the "
         "file's sha256 to compare with the original. An existing file is never replaced unless overwrite is true."
     )
     DOWNLOAD_DOC = (
-        "Read a file from the downloads folder of Ed's drive pool, `length` bytes (max 256 KB) from `offset`, as base64 or, "
+        "Read a file from the connector downloads folder (the tmp/ folder in hal9000-ops on the server, not Ed's drive pool), `length` bytes (max 256 KB) from `offset`, as base64 or, "
         "when as_text is true, UTF-8 text. For a bigger file call again with next_offset until eof is true; the last answer "
         "includes the whole file's sha256."
     )
