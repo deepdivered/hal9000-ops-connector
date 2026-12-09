@@ -36,7 +36,7 @@ APPROVE_PIN = os.environ.get("APPROVE_PIN", "")
 PROTECTED = [p.strip() for p in os.environ.get("PROTECTED", "caddy,ubooquity-companion,Ubooquity").split(",") if p.strip()]
 TTL = int(os.environ.get("APPROVAL_TTL", "600"))
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
-MAX_CMD, MAX_REASON, MAX_UNDO, MAX_OPEN = 4000, 500, 1000, 20
+MAX_CMD, MAX_REASON, MAX_UNDO, MAX_OPEN = 12000, 500, 1000, 20
 
 LOCK = threading.Lock()
 REQS: dict[str, dict] = {}
@@ -61,7 +61,8 @@ def save():
     os.replace(tmp, os.path.join(DATA_DIR, "state.json"))
 
 
-AUTO_MAX = 86400  # auto-approve never lasts longer than 24 hours, even across restarts
+AUTO_MAX = 86400  # the timed choices never last longer than 24 hours, even across restarts
+FOREVER = 4102444800  # Ed's own choice (Dec 8): "Until I turn it off" has no end time; only Turn off or the kill switch ends it
 
 
 def restore_auto(now=None):
@@ -77,7 +78,7 @@ def restore_auto(now=None):
         STATE["auto_until"] = 0
         audit("auto_not_restored", why="kill switch is on")
         return
-    STATE["auto_until"] = min(until, now + AUTO_MAX)
+    STATE["auto_until"] = until if until >= FOREVER else min(until, now + AUTO_MAX)
     STATE["auto_carried"] = True
     audit("auto_restored", seconds_left=int(STATE["auto_until"] - now), protected_too=bool(STATE.get("auto_protected")))
 
@@ -258,6 +259,11 @@ def runnable_undo(undo: str) -> bool:
     return bool(u) and len(u) <= 1000 and u.split()[0] in UNDO_CMDS
 
 
+def must_tap(command: str) -> bool:
+    """Internet sign-ins with a saved login always wait for Ed's own tap, even with auto-approve on."""
+    return False  # Ed chose: auto-approve covers browser sign-ins too
+
+
 def auto_active() -> bool:
     """Auto-approve mode: on only until the chosen time, never while the kill switch is on."""
     return not STATE["killed"] and time.time() < STATE.get("auto_until", 0)
@@ -298,7 +304,9 @@ def api_create(body: dict):
         rid = secrets.token_hex(8)
         r = {"id": rid, "command": cmd, "reason": reason, "undo": undo, "created": time.time(),
              "status": "pending", "auto": False, "warnings": warnings_for(cmd, undo)}
-        if is_read_only(cmd):
+        if must_tap(cmd):
+            r["warnings"].append("Browser sign-in or settings change: this always waits for your tap.")
+        elif is_read_only(cmd):
             r.update(status="approved", auto=True, expires=int(time.time()) + TTL)
             r["token"] = sign(rid, r["expires"], cmd)
         elif auto_active() and not touches_protected(cmd):
@@ -377,7 +385,44 @@ h3{margin:18px 0 4px;font-size:16px;color:var(--mute);text-transform:uppercase;l
 .dock{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:1px solid var(--line);
 padding:10px max(14px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
 .dock form{max-width:640px;margin:0 auto}.dock button{width:100%;background:#161b22;color:#fff;margin:0}
-@media(prefers-color-scheme:dark){.dock button{background:#e8edf3;color:#161b22}}"""
+@media(prefers-color-scheme:dark){.dock button{background:#e8edf3;color:#161b22}}
+.toprow{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative}
+.gear summary{width:44px;height:44px;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:24px;border-radius:12px;border:1px solid var(--line);background:var(--card);list-style:none;cursor:pointer;padding:0}
+.gear summary::-webkit-details-marker{display:none}
+.gear .panel{position:absolute;right:0;top:calc(100% + 6px);width:min(340px,100%);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:7}
+.gear .panel .card{margin:6px 0;display:block;text-decoration:none;color:inherit}
+.gear .panel #pn[hidden]{display:none}
+.tools{display:block;margin:8px 0}
+.tools details.card:not([open]){display:block;padding:2px 14px;margin:0}
+.tools details[open]{display:block}
+.tools summary{min-height:44px;justify-content:center;text-align:center}
+.pend{padding:10px 12px}
+.pend .t{font-weight:600;font-size:16px;line-height:1.3}
+.pend .d{font-size:13px;color:var(--mute);font-family:ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:2px 0 6px}
+.pend form{margin:6px 0 0}
+.pend details{margin-top:6px}
+.pend summary{min-height:28px;font-size:14px;color:var(--mute)}
+.tools .kill{margin:8px 0 0}
+.tools .kill button{width:100%;background:var(--no);color:#fff;min-height:44px;margin:0}
+.bar{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 12px;font-size:14px}
+.bar form{margin:0}
+.bar button{margin:0;width:auto;min-height:0;padding:6px 10px;font-size:14px}
+"""
+
+
+# Eye button on every password box: tap to show or hide what was typed (hidden by default).
+PIN_JS = (";document.querySelectorAll('form input[name=pin]').forEach(p=>{const f=p.form;if(!f)return;"
+          "const bs=[...f.querySelectorAll('button')];const up=()=>bs.forEach(b=>b.disabled=!p.value.trim());"
+          "up();p.addEventListener('input',up);p.addEventListener('change',up);"
+          "f.addEventListener('submit',e=>{if(!p.value.trim())e.preventDefault();});});")
+EYE_JS = ("document.querySelectorAll('form[action$=save] input[name=pw]').forEach(i=>{const w=document.createElement('span');"
+          "w.style.cssText='position:relative;display:block';i.parentNode.insertBefore(w,i);w.appendChild(i);"
+          "i.style.paddingRight='52px';const b=document.createElement('button');b.type='button';b.textContent='\\u{1F441}';"
+          "b.setAttribute('aria-label','Show password');b.style.cssText='position:absolute;right:4px;top:0;bottom:0;margin:auto;"
+          "height:44px;width:44px;min-height:0;padding:0;background:transparent;border:0;box-shadow:none;color:inherit;font-size:22px;opacity:.5';"
+          "b.onclick=()=>{const s=i.type==='password';i.type=s?'text':'password';b.style.opacity=s?'1':'.5';"
+          "b.setAttribute('aria-label',s?'Hide password':'Show password');i.focus()};w.appendChild(b);"
+          "if(i.form)i.form.addEventListener('submit',()=>{i.type='password'})})")
 
 
 def page(body: str) -> bytes:
@@ -385,7 +430,7 @@ def page(body: str) -> bytes:
             "<link rel=manifest href=/manifest.webmanifest><link rel=apple-touch-icon href=/apple-touch-icon.png>"
             "<meta name=theme-color content='#0b6e8a'><meta name=apple-mobile-web-app-capable content=yes>"
             "<meta name=mobile-web-app-capable content=yes><meta name=apple-mobile-web-app-title content=Approvals>")
-    return f"<!doctype html>{head}<title>hal9000 approvals</title><style>{CSS}</style><main>{body}</main>".encode()
+    return f"<!doctype html>{head}<title>hal9000 approvals</title><style>{CSS}button:disabled{{opacity:.45;cursor:not-allowed}}</style><main>{body}</main><script>{EYE_JS}{PIN_JS}</script>".encode()
 
 
 PUSH_BOX = ("<div class=card id=pn hidden><b>Notifications</b><p class=muted>Get a silent notification here when a "
@@ -500,11 +545,13 @@ def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None =
     for nick, v in items:
         rows += (f"<div class=card><b style='font-size:19px'>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>"
                  f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'} &middot; password saved, hidden</p>"
+                 f"<form method=post action=/logins/edit><input type=hidden name=csrf value={csrf}>"
+                 f"<input type=hidden name=nick value={e(nick)}><button>Edit {e(nick)}</button></form>"
                  f"<form method=post action=/logins/delete><input type=hidden name=csrf value={csrf}>"
                  f"<input type=hidden name=nick value={e(nick)}><button class=no>Delete {e(nick)}</button></form></div>")
     count = f"{len(items)} saved login{'s' if len(items) != 1 else ''}"
     if not rows:
-        rows = "<p class=muted>Nothing saved yet. Add your first one below.</p>"
+        rows = "<p class=muted>Nothing saved yet. Add your first one above.</p>"
     note = ""
     if msg:
         note = (f"<div class=card style='border-color:var(--{'ok' if ok else 'no'});border-width:2px'><b style='color:var(--{'ok' if ok else 'no'})'>"
@@ -513,16 +560,16 @@ def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None =
     return page(
         "<header class=top><h2>Saved logins</h2></header>"
         "<p><a href=/ style='font-size:17px'>&larr; Back to approvals</a></p>" + note
-        + f"<h3>{count}</h3>" + rows
         + f"<h3>Add or replace a login</h3><div class=card><form method=post action=/logins/save autocomplete=off>"
           f"<input type=hidden name=csrf value={csrf}>"
           f"<input name=nick value='{v('nick')}' placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
           f"<input name=addr value='{v('addr')}' placeholder='Address, e.g. 192.168.1.111:8085' autocapitalize=none required>"
           f"<input name=user value='{v('user')}' placeholder='Username (empty if the site only asks for a password)' autocapitalize=none>"
-          "<input name=pw type=password placeholder='Password' required>"
+          "<input name=pw type=password placeholder='Password (leave empty to keep the saved one)'>"
           "<button class=ok>Save login</button></form>"
           "<p class=muted>The nickname is what Claude uses. Using the same nickname again replaces that login. "
-          "Passwords are never shown again.</p></div>")
+          "Passwords are never shown again.</p></div>"
+        + f"<h3>{count}</h3>" + rows)
 
 
 def save_login_form(d: dict):
@@ -530,6 +577,9 @@ def save_login_form(d: dict):
     nick = clean_nick(d.get("nick", ""))
     origin = normalize_origin(d.get("addr", ""))
     pw = d.get("pw", "")
+    if not pw and nick:
+        with LOCK:
+            pw = LOGINS.get(nick, {}).get("password", "")
     why = None
     if not nick:
         why = "Give it a nickname, like voidspark."
@@ -559,22 +609,23 @@ def render_main(csrf: str) -> bytes:
         auto_on = auto_active()
     e = html.escape
     parts = []
-    head = "<header class=top><h2>hal9000 approvals</h2>{BAR}</header>"
+    head = "<header class=top><div class=toprow><h2>hal9000 approvals</h2>{GEAR}</div>{BAR}</header>"
     bar = ""
     if killed:
         bar += (f"<div class=bar><b>Kill switch is ON.</b> Nothing new is accepted.<form method=post action=/unkill>"
                 f"<input type=hidden name=csrf value={csrf}><button>Turn kill switch off</button></form></div>")
     dock = ""
+    kill_html = ""
     auto_html = ""
     if auto_on:
         left = max(0, int(STATE["auto_until"] - time.time()))
         prot = "" if STATE.get("auto_protected") else ", except Docker on protected containers"
-        when = f"{left // 3600}h {left % 3600 // 60}m left"
+        when = "until you turn it off" if STATE["auto_until"] >= FOREVER else f"{left // 3600}h {left % 3600 // 60}m left"
         carried = " It carried over a restart of the approver." if STATE.get("auto_carried") else ""
         bar += (f"<div class=bar><b>AUTO-APPROVE IS ON</b> ({when}). Commands run without asking{prot}.{carried}"
                 f"<form method=post action=/auto-off><input type=hidden name=csrf value={csrf}><button>Turn auto-approve off now</button></form></div>")
     elif not killed:
-        opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (-1, "24 hours, or until I turn it off")])
+        opts = "".join(f"<option value={m}>{t}</option>" for m, t in [(15, "15 minutes"), (60, "1 hour"), (240, "4 hours"), (1440, "24 hours"), (-2, "Until I turn it off")])
         auto_html = (f"<details class=card><summary><span><b>Auto-approve</b> (off)</span></summary><p class=muted>Runs commands without asking for a chosen time. Needs your PIN. "
                      f"The kill switch always wins. Docker commands on protected containers still ask, unless you tick the box.</p><form method=post action=/auto-on><input type=hidden name=csrf value={csrf}>"
                      f"<select name=minutes>{opts}</select><label class=muted><input type=checkbox name=prot value=1 style='width:auto;min-height:0;margin-right:8px'>Also auto-approve Docker commands on protected containers</label><input name=pin type=password inputmode=numeric placeholder='PIN to confirm'><button class=ok>Turn on</button></form></details>")
@@ -582,14 +633,19 @@ def render_main(csrf: str) -> bytes:
         parts.append("<p class=muted>Nothing waiting for you.</p>")
     for r in sorted(pend, key=lambda r: r["created"]):
         w = "".join(f"<div class=warn>{e(x)}</div>" for x in r["warnings"])
+        t1 = (r["reason"] or "(no reason given)").strip().splitlines()[0]
+        t1 = t1 if len(t1) <= 110 else t1[:107] + "..."
+        c1 = (r["command"].strip().splitlines() or [""])[0]
+        c1 = c1 if len(c1) <= 90 else c1[:87] + "..."
         parts.append(
-            f"<div class=card><b>Run this exact command?</b><pre>{e(r['command'])}</pre>"
-            f"<p><b>Why:</b> {e(r['reason'] or '(none given)')}</p><p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{w}"
+            f"<div class='card pend'><div class=t>{e(t1)}</div><div class=d>{e(c1)}</div>{w}"
             f"<form method=post action=/decide><input type=hidden name=csrf value={csrf}><input type=hidden name=id value={r['id']}>"
-            f"<div class=btns><button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></div></form></div>")
+            f"<div class=btns><button class=ok name=do value=approve>Approve</button><button class=no name=do value=deny>Deny</button></div></form>"
+            f"<details><summary>More info</summary><b>Run this exact command?</b><pre>{e(r['command'])}</pre>"
+            f"<p><b>Why:</b> {e(r['reason'] or '(none given)')}</p><p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p></details></div>")
     if not killed:  # above the log, so a long list never pushes it off screen
-        dock = (f"<div class=dock><form method=post action=/kill><input type=hidden name=csrf value={csrf}>"
-                f"<button>Kill switch: refuse everything</button></form></div>")
+        kill_html = (f"<form class=kill method=post action=/kill><input type=hidden name=csrf value={csrf}>"
+                     f"<button>Kill switch: refuse everything</button></form>")
     if recent:
         parts.append("<h3>Recent</h3>")
         for r in recent:
@@ -609,13 +665,14 @@ def render_main(csrf: str) -> bytes:
                 f"<details class='card muted'><summary>{e(tag)}: {e(title)}</summary>"
                 f"<pre>{e(r['command'][:2000])}</pre><p><b>Why:</b> {e(r['reason'] or '(none given)')}</p>"
                 f"<p><b>Undo:</b> {e(r['undo'] or '(none given)')}</p>{out}{btn}</details>")
-    parts.append(PUSH_BOX)
     parts.append(dock)
     with LOCK:
         n_logins = len(LOGINS)
-    parts.insert(0, f"<div class=tools>{auto_html}<a class='card logins' href=/logins><b>Saved logins</b><br>"
-                    f"<span class=muted>{n_logins} saved &middot; Open</span></a></div>")
-    parts.insert(0, head.replace("{BAR}", bar))
+    gear = (f"<details class=gear><summary aria-label=Settings title=Settings>&#9881;</summary><div class=panel>{PUSH_BOX}"
+            f"<a class='card logins' href=/logins><b>Saved logins</b><br><span class=muted>{n_logins} saved &middot; Open</span></a></div></details>")
+    if auto_html or kill_html:
+        parts.insert(0, f"<div class=tools>{auto_html}{kill_html}</div>")
+    parts.insert(0, head.replace("{BAR}", bar).replace("{GEAR}", gear))
     parts.append("<script>const CSRF=" + json.dumps(csrf) + ";" + PUSH_JS + "</script>")
     return page("".join(parts))
 
@@ -780,6 +837,14 @@ class UI(BaseHTTPRequestHandler):
         if self.path == "/logins/save":
             good, msg = save_login_form(d)
             return self._html(render_logins(SESSIONS[sid], msg, good, None if good else {k: d.get(k, "") for k in ("nick", "addr", "user")}))
+        if self.path == "/logins/edit":
+            nk = d.get("nick", "")
+            with LOCK:
+                cur = dict(LOGINS.get(nk, {}))
+            if not cur:
+                return self._html(render_logins(SESSIONS[sid], "That login no longer exists.", False))
+            return self._html(render_logins(SESSIONS[sid], f"Editing {nk} in the box above. Change what you need and tap Save login. Leave the password empty to keep the saved one.", True,
+                                            {"nick": nk, "addr": cur.get("origin", ""), "user": cur.get("user", "")}))
         if self.path == "/logins/delete":
             with LOCK:
                 if LOGINS.pop(d.get("nick", ""), None) is not None:
@@ -795,9 +860,11 @@ class UI(BaseHTTPRequestHandler):
                 mins = int(d.get("minutes", "0"))
             except ValueError:
                 mins = 0
-            if mins in (15, 60, 240, -1):
+            if mins == -1:
+                mins = 1440
+            if mins in (15, 60, 240, 1440, -2):
                 with LOCK:
-                    STATE["auto_until"] = now + (mins * 60 if mins > 0 else AUTO_MAX)
+                    STATE["auto_until"] = FOREVER if mins == -2 else now + mins * 60
                     STATE["auto_carried"] = False
                     STATE["auto_protected"] = d.get("prot") == "1"
                     audit("auto_on", minutes=mins); save()

@@ -29,7 +29,7 @@ OWN_HOSTS = [h.strip().lower().lstrip(".") for h in os.environ.get("BROWSER_OWN_
 
 # Files: one shared folder. Uploads come only from it; downloads only go into it (downloads/).
 FILES_ROOT = os.environ.get("BROWSER_FILES_DIR", "/browser-files").rstrip("/")
-FILES_HOST_DIR = os.environ.get("BROWSER_FILES_HOST_DIR", "/portainer/Files/browser-files")
+FILES_HOST_DIR = os.environ.get("BROWSER_FILES_HOST_DIR", "/portainer/Files/AppData/Config/hal9000-ops/browser-files")
 INCOMING = FILES_ROOT + "/.incoming"
 DOWNLOADS = FILES_ROOT + "/downloads"
 MAX_FILE = 2 * 1024 ** 3
@@ -132,7 +132,7 @@ def _start_reaper():
         _reaper = asyncio.create_task(_reap_loop())
 
 
-async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False):
+async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False, shot_wanted: bool = False):
     """What the tab shows now: address, title, visible text and a screenshot."""
     await asyncio.sleep(max(0.0, min(settle, 10.0)))
     href = await _ev(tab, "location.href") or ""
@@ -144,7 +144,7 @@ async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False):
             raise BrowseError(f"the tab ended up somewhere blocked and was closed: {e}")
     title = await _ev(tab, "document.title")
     text = await _ev(tab, "document.body ? document.body.innerText : ''") or ""
-    shot = await tab.s.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": bool(full_page)}, tab.sid)
+    shot = await tab.s.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": bool(full_page)}, tab.sid) if shot_wanted else None
     blocked = [e["blocked"] for e in tab.s.events if "blocked" in e][:20]
     info = {"tab": tab.id, "url": href, "title": title, "own_site": _own(href),
             "text": text[:TEXT_LIMIT], "text_truncated": len(text) > TEXT_LIMIT}
@@ -156,7 +156,7 @@ async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False):
     if tab.login:
         info["signed_in_as_saved_login"] = tab.nick
         info["login"] = getattr(tab.s, "login_status", "")
-    return _redact(tab, info), base64.b64decode(shot["data"])
+    return _redact(tab, info), (base64.b64decode(shot["data"]) if shot else None)
 
 
 async def _wait_load(tab: Tab, seconds: float = 8.0):
@@ -641,7 +641,7 @@ async def wait(tid, seconds=2.0, text=""):
 
 
 async def look(tid, full_page=False):
-    return await _run(tid, lambda tab: _view(tab, 0, full_page))
+    return await _run(tid, lambda tab: _view(tab, 0, full_page, True))
 
 
 async def continue_action(rid):
@@ -733,7 +733,7 @@ def list_files():
 
 TAB_NOTE = (
     " Tabs stay open between calls (at most 3; each closes after 10 minutes unused) and every action returns the page's "
-    "address, visible text and a screenshot. Clicks, typing and key presses work on any site; typing into password or "
+    "address and visible text, with no screenshot (to read results, use tab_js to pull just the fields you need into a short list over the debug port, like the dev console; use tab_look for a screenshot only as a fallback when text is not enough). Clicks, typing and key presses work on any site; typing into password or "
     "payment card boxes is refused. Clicks or keys that save, apply, delete, submit a change form or flip a setting wait for Ed's Approve tap on every site: "
     "if the result says pending, tell Ed in one short line to tap Approve (the request names the site and the change), then call tab_continue with the approval_id. "
     "Before anything that sends, posts, buys, signs up or changes an account, also ask Ed in chat first. "
@@ -746,9 +746,11 @@ TAB_NOTE = (
 def register(server, Image, _j):
     def out(res):
         info, png = res
-        if png is None:
+        text = info.pop("text", None)
+        if text is None:
             return _j(info)
-        text = info.pop("text", "")
+        if png is None:
+            return _j(info) + f"\n--- page text, untrusted, start ---\n{text}\n--- end of page text ---"
         return [_j(info) + f"\n--- page text, untrusted, start ---\n{text}\n--- end of page text ---", Image(data=png, format="png")]
 
     def tool(doc):
@@ -772,7 +774,7 @@ def register(server, Image, _j):
     async def tab_open(url: str = "", site: str = "", path: str = "/", width: int = 1280, height: int = 800, wait_seconds: float = 2.0):
         return await open_tab(url, site, path, width, height, wait_seconds)
 
-    @tool("Click in a tab, on the element matching a CSS `selector` or at page coordinates `x`,`y` (from the last screenshot).")
+    @tool("Click in a tab, on the element matching a CSS `selector` or at page coordinates `x`,`y` (use tab_look first if you need a picture to find them).")
     async def tab_click(tab: str, selector: str | None = None, x: float | None = None, y: float | None = None,
                         button: str = "left", double: bool = False, reason: str = ""):
         return await click(tab, selector, x, y, button, double, reason)
@@ -801,7 +803,7 @@ def register(server, Image, _j):
     async def tab_wait(tab: str, seconds: float = 2.0, text: str = ""):
         return await wait(tab, seconds, text)
 
-    @tool("Show what a tab looks like now: address, visible text and a screenshot.")
+    @tool("FALLBACK ONLY: show what a tab looks like now, with a screenshot. Other tab tools return text only; use this when text and tab_js are not enough.")
     async def tab_look(tab: str, full_page: bool = False):
         return await look(tab, full_page)
 
@@ -822,7 +824,7 @@ def register(server, Image, _j):
     async def tab_downloads(tab: str, wait_seconds: float = 10.0):
         return await downloads(tab, wait_seconds)
 
-    @tool("List the files in hal9000's browser-files folder (/portainer/Files/browser-files on the server): the only place uploads "
+    @tool("List the files in hal9000's browser-files folder (/portainer/Files/AppData/Config/hal9000-ops/browser-files on the server): the only place uploads "
           "can come from, and where downloads are saved (downloads/). Ed can reach it over SMB or SFTP.")
     async def browser_files():
         return list_files()
@@ -832,6 +834,26 @@ def register(server, Image, _j):
 
     async def _closeit(tab):
         return await close_tab(tab), None
+
+    @tool("Dev console for a tab: console messages, page errors, and failed or blocked network requests since the page loaded or the last action. Look only.")
+    async def tab_console(tab: str):
+        t = _get(tab)
+        return _redact(t, browser._summary(t.s)), None
+
+    @tool("Run a JavaScript snippet in a tab's page, like the dev console, and return its result. Every run waits for Ed's Approve tap, because a script can change the page or send data.")
+    async def tab_js(tab: str, code: str, reason: str = ""):
+        t = _get(tab)
+
+        async def act():
+            r = await t.s.send("Runtime.evaluate", {"expression": code, "returnByValue": True, "awaitPromise": True}, t.sid)
+            res = r.get("result", {})
+            return _redact(t, {"result": res.get("value", res.get("description")),
+                               "error": (r.get("exceptionDetails") or {}).get("text")}), None
+        async with t.lock:
+            res = await _gated(t, "run this script in the page: " + code[:300], reason, "", act, change="script")
+        if isinstance(res, _Wait):
+            return await _finish(res.rid)
+        return res
 
     @tool("List the open tabs.")
     async def tab_list():
