@@ -30,8 +30,11 @@ OWN_HOSTS = [h.strip().lower().lstrip(".") for h in os.environ.get("BROWSER_OWN_
 # Files: one shared folder. Uploads come only from it; downloads only go into it (downloads/).
 FILES_ROOT = os.environ.get("BROWSER_FILES_DIR", "/browser-files").rstrip("/")
 FILES_HOST_DIR = os.environ.get("BROWSER_FILES_HOST_DIR", "/portainer/Files/AppData/Config/hal9000-ops/browser-files")
-INCOMING = FILES_ROOT + "/.incoming"
-DOWNLOADS = FILES_ROOT + "/downloads"
+# Downloads go to the shared downloads folder (mounted at the same path in the browser and here, so the final move stays on one mount).
+POOL = os.environ.get("BROWSER_POOL_DIR", "/pool-downloads").rstrip("/")
+POOL_HOST_DIR = os.environ.get("BROWSER_POOL_HOST_DIR", "/srv/mergerfs/storage/storage/downloads")
+INCOMING = POOL + "/.browser-incoming"
+DOWNLOADS = POOL
 MAX_FILE = 2 * 1024 ** 3
 
 _tabs: dict = {}
@@ -703,7 +706,7 @@ async def downloads(tid, wait_seconds=10.0):
             break
         tab.used = time.time()
         await asyncio.sleep(1)
-    info = {"tab": tab.id, "downloads": rows, "saved_in": f"{FILES_HOST_DIR}/downloads"}
+    info = {"tab": tab.id, "downloads": rows, "saved_in": POOL_HOST_DIR}
     if not rows:
         info["note"] = "no downloads in this tab yet"
     return info, None

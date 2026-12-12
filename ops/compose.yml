@@ -1,15 +1,5 @@
-# hal9000 Ops Connector, Step 2 (read-only).
-# Paste into Portainer as a new stack. Set these in the stack's "Environment variables":
-#   TS_AUTHKEY   single-use Tailscale key (expires in 1 day)
-#   SECRET_PATH  random string, at least 32 characters (the secret part of the connector URL)
-#   TS_DOMAIN    full Funnel hostname, e.g. hal9000-ops.tailf9328.ts.net
-# Optional: OPS_IMAGE (default below).
-#
-# Three containers:
-#   docker-proxy  looks at Docker through a filter that only allows reading
-#   ops-connector our code; never sees the Docker socket
-#   tailscale     gives the connector a public HTTPS address (Funnel)
-
+# Live hal9000-ops stack, copied from the server on 2026-12-12.
+# Secrets come from the stack's .env file (never committed).
 services:
   docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
@@ -20,8 +10,8 @@ services:
       NETWORKS: "1"
       VOLUMES: "1"
       INFO: "1"
-      SYSTEM: "1"      # only so /system/df (disk use) works
-      POST: "0"        # no changes of any kind
+      SYSTEM: "1"
+      POST: "0"
       EXEC: "0"
       SECRETS: "0"
       CONFIGS: "0"
@@ -41,14 +31,95 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   ops-connector:
-    image: ${OPS_IMAGE:-ghcr.io/deepdivered/hal9000-ops-connector:latest}
+    image: hal9000-ops-connector:pooldl
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
     restart: unless-stopped
     environment:
       PUBLIC_HOST: ${TS_DOMAIN}
       SECRET_PATH: ${SECRET_PATH}
       DOCKER_API: http://docker-proxy:2375
-    depends_on: [docker-proxy]
-    networks: [front, back]
+      APPROVER_URL: http://approver:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      SSH_HOST: host.docker.internal
+      SSH_PORT: ${SSH_PORT:-22}
+      SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
+      SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
+      BROWSER_CDP: http://chromium:9223
+      BROWSER_BLOCK: ${BROWSER_BLOCK:?set BROWSER_BLOCK}
+      BROWSER_ALLOW_INTERNET: ${BROWSER_ALLOW_INTERNET:-1}
+      BROWSER_OWN_HOSTS: ed4.duckdns.org,edrpg.duckdns.org,tailf9328.ts.net
+      BROWSER_INTERNET_LOGINS: nzb-life
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files
+      - /portainer/Files/AppData/Config/hal9000-ops/tmp:/browser-files/downloads
+      - /srv/mergerfs/storage/storage/downloads:/pool-downloads
+    depends_on: [docker-proxy, approver, browser, chromium-cdp]
+    networks: [front, back, approve, browse]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Look-only browser: debugging port only on the internal browse network, nothing published.
+  browser:
+    image: chromedp/headless-shell:159.0.8154.34
+    restart: unless-stopped
+    command: ["--disable-gpu", "--no-first-run", "--user-data-dir=/tmp/profile"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    shm_size: 256m
+    mem_limit: 1g
+    pids_limit: 256
+    cpus: 1.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [browse, browse-out]
+    volumes:
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files/.incoming:/browser-files/.incoming
+
+  # Ed's own Chromium: web view on port 3000, saved profile in /config. The tools drive it over 9223 on the internal browse network.
+  chromium:
+    image: hal9000-chromium:chrome
+    restart: unless-stopped
+    hostname: chromium
+    user: "10001:1000"
+    environment:
+      TZ: America/Phoenix
+      SCREEN: 1920x1080x24
+    volumes:
+      - /portainer/Files/AppData/Config/chromium/config:/config
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files/.incoming:/browser-files/.incoming
+      - /portainer/Files/AppData/Config/chromium/screen-agent:/screen-agent:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/tmp:/show-tmp:ro
+      - /srv/mergerfs/storage/storage/downloads:/pool-downloads
+    ports: ["5900:5900"]
+    shm_size: 1gb
+    security_opt: ["seccomp:unconfined"]
+    networks: [browse, browse-out]
+
+  chromium-cdp:
+    image: alpine/socat:latest
+    restart: unless-stopped
+    command: ["tcp-listen:9223,fork,reuseaddr", "tcp:127.0.0.1:9222"]
+    network_mode: "service:chromium"
+    depends_on: [chromium]
+
+  approver:
+    image: hal9000-ops-approver:bigcmd
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    environment:
+      SIGNING_SECRET: ${SIGNING_SECRET}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      APPROVE_PIN: ${APPROVE_PIN}
+      PROTECTED: caddy,ubooquity-companion,Ubooquity
+    volumes:
+      - approver-data:/data
+    networks: [approve, ui, egress]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -63,18 +134,50 @@ services:
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"
       TS_SERVE_CONFIG: /tmp/serve.json
-      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true}}'
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true},"10000":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:8443":{"Handlers":{"/":{"Proxy":"http://solo-play:8085"}}},"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"},"/rpg/":{"Proxy":"http://rpg-engine:8000"}}},"$${TS_CERT_DOMAIN}:10000":{"Handlers":{"/api/mcp":{"Proxy":"http://192.168.1.111:8123/api/mcp"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true,"$${TS_CERT_DOMAIN}:10000":true}}'
     entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
     volumes:
       - tailscale-state:/var/lib/tailscale
     depends_on: [ops-connector]
-    networks: [front]
+    networks: [front, gateway]
+    security_opt: ["no-new-privileges:true"]
+
+  # No Funnel here: the phone page is on your tailnet only.
+  tailscale-approve:
+    image: tailscale/tailscale:v1.104.7
+    restart: unless-stopped
+    hostname: hal9000-approve
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_APPROVE}
+      TS_HOSTNAME: hal9000-approve
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://approver:8081"}}}}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-approve-state:/var/lib/tailscale
+    depends_on: [approver]
+    networks: [front, ui]
     security_opt: ["no-new-privileges:true"]
 
 volumes:
   tailscale-state:
+  tailscale-approve-state:
+  approver-data:
 
 networks:
   front: {}
   back:
-    internal: true   # the proxy has no route to the internet
+    internal: true    # the Docker proxy has no route to the internet
+  approve:
+    internal: true    # connector <-> approver only
+  ui:
+    internal: true    # approver <-> its tailscale container only
+  egress: {}
+  browse:
+    internal: true    # connector <-> browser debugging port only
+  browse-out: {}      # the browser's way out to the home network and internet
+  gateway:
+    external: true
+    name: tailnet-gw   # shared Tailscale gateway: other apps join this network
