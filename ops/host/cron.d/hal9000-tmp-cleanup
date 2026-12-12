@@ -1,0 +1,2 @@
+# Delete files in the hal9000-ops tmp folder (all temporary files) older than 10 days, daily 03:30
+30 3 * * * root find /portainer/Files/AppData/Config/hal9000-ops/tmp -mindepth 1 -mtime +10 -delete

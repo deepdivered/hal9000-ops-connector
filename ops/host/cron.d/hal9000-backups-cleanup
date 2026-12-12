@@ -1,0 +1,2 @@
+# Delete files in the hal9000-ops backups folder older than 3 months (90 days since last change), daily 03:40
+40 3 * * * root find /portainer/Files/AppData/Config/hal9000-ops/backups -mindepth 1 -ctime +90 -delete

@@ -1,4 +1,4 @@
-# Host setup on hal9000 (NOT done yet)
+# Host setup on hal9000 (APPLIED: the claude-ops user, runner, sudo rule and SSH key are in place on the server; this file is the record)
 
 Nothing here has been run. Each step is shown to Ed and run only after a yes, one at a time, with its undo. All commands run on hal9000 as root (or with sudo).
 
@@ -56,3 +56,6 @@ After the containers are up: ask Claude to run `ls /tmp` (runs at once), then `t
 
 ## Undo everything
 Steps 1 to 6 reversed, then remove the stack in Portainer.
+
+## Cron cleanup jobs
+`ops/host/cron.d/` holds the two root cron files installed in `/etc/cron.d/` (tmp cleared after 10 days, backups after 90 days).
