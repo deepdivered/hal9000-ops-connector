@@ -1,0 +1,26 @@
+# OCR/table bake-off tools, built on top of the harvester image (harvest-ocr stays unchanged).
+# Build: sh build.sh base|marker|docling   (one at a time). Models cache in ./models (mounted at /models).
+FROM harvest-ocr AS base
+RUN apt-get update && apt-get install -y --no-install-recommends ghostscript qpdf unpaper pngquant \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir pdfplumber camelot-py ocrmypdf reportlab
+ENV HF_HOME=/models/hf TORCH_HOME=/models/torch XDG_CACHE_HOME=/models/cache MPLCONFIGDIR=/tmp/mpl HOME=/tmp
+WORKDIR /w
+
+FROM base AS marker
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir marker-pdf
+
+FROM base AS docling
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir docling
+
+# Added 2026-12-11 (OCR plan Step A): PaddleOCR PP-StructureV3 and MinerU, CPU only, pinned.
+FROM base AS paddle
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir paddlepaddle==3.3.1 "paddleocr[doc-parser]==3.8.0"
+ENV PADDLE_PDX_CACHE_HOME=/models/paddlex
+
+FROM base AS mineru
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu     && pip install --no-cache-dir "mineru[pipeline]==4.4.4"
