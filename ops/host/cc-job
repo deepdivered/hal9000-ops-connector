@@ -1,0 +1,47 @@
+#!/bin/bash
+# cc-job: run Claude Code headless (as the claude-code user) for one big job, detached.
+#   cc-job start <id>    task text on stdin; returns at once, the job keeps running
+#   cc-job stop <id>     stop that job
+# Files per job in $BASE/<id>/: task.txt prompt.txt progress.log out.log exit undo.txt
+# Install: tools/claude-code/cc-job in /portainer/Files/AppData/Config/hal9000-ops/, run with: sudo -H -u claude-code <path> start <id>
+set -u
+BASE=/portainer/Files/AppData/Config/hal9000-ops/tmp/cc
+umask 022
+id="${2:-}"
+[[ "$id" =~ ^cc[0-9a-f-]{6,40}$ ]] || { echo "bad job id"; exit 2; }
+d="$BASE/$id"
+case "${1:-}" in
+  start)
+    [ -e "$d" ] && { echo "job already exists"; exit 2; }
+    mkdir -p "$d" && cd "$d" || exit 1
+    head -c 12000 > task.txt
+    [ -s task.txt ] || { echo "empty task"; exit 2; }
+    {
+      cat <<'PRE'
+You are running headless as a BIG JOB for Ed on hal9000 (OpenMediaVault + Docker). Follow ~/CLAUDE.md.
+You cannot ask questions. If you are blocked on something only Ed can do (a login, API key, a decision), stop and state exactly what is needed.
+Keep your working files in your current folder. After each major step append one short line to ./progress.log.
+Write every undo command to ./undo.txt and do NOT print undo commands in your final answer.
+Never print secrets. Pin image tags. Back up before changing anything. Delete your own temp files at the end (never backups or undo files).
+Your final answer: what was built or changed, URLs and ports, what Ed must still do by hand, and which files/folders you kept.
+
+TASK:
+PRE
+      cat task.txt
+    } > prompt.txt
+    nohup setsid bash -c '
+      export PATH="$HOME/.local/bin:$PATH"
+      claude -p --model opus --allowedTools "Bash,Read,Edit,Write,Glob,Grep" --max-turns 120 < prompt.txt > out.log 2>&1
+      echo $? > exit
+    ' > /dev/null 2>&1 &
+    echo $! > pid
+    echo "started $id"
+    ;;
+  stop)
+    [ -d "$d" ] || { echo "no such job"; exit 2; }
+    [ -s "$d/pid" ] || { echo "no pid recorded"; exit 2; }
+    kill -- "-$(cat "$d/pid")" 2>/dev/null && echo "stopped $id" || echo "$id was not running"
+    echo 143 > "$d/exit"
+    ;;
+  *) echo "usage: cc-job start|stop <id>"; exit 2 ;;
+esac

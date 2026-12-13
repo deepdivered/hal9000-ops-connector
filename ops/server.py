@@ -100,7 +100,7 @@ SHELL_NOTE += (
 server = MCPServer(
     name="hal9000-ops",
     instructions=SHELL_NOTE if shell.ENABLED else READ_ONLY_NOTE,
-    version="0.5.0",
+    version="0.6.0",
 )
 
 
@@ -298,6 +298,9 @@ pool_files.register(server, _j)
 
 import harvest_tools
 harvest_tools.register(server, _j)
+
+import claude_code_tools
+claude_code_tools.register(server, _j)
 
 
 allowed_hosts = ["127.0.0.1:*", "localhost:*"]

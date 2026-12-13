@@ -70,3 +70,7 @@ and `browse_logins` to list the nicknames.
   buttons that change things. Each look uses a fresh private browser that is discarded afterwards.
 - The password is blanked out of any text handed back to Claude.
 - Tests: `python test_logins.py`, `python test_startup.py` (imports the connector, catches crash-on-start), `python test_basic_auth.py` (needs a headless Chrome; skipped otherwise).
+
+
+## Claude Code jobs (ask_claude_code, claude_code_status)
+For big jobs (Ed's rule: whenever Claude judges a job is big). `ask_claude_code` files one approval for the whole task, then `ops/host/cc-job` starts Claude Code (Opus) headless as the `claude-code` user, detached, with files in `hal9000-ops/tmp/cc/<id>/`. `claude_code_status` only reads those files (no tap). Install the script as `hal9000-ops/tools/claude-code/cc-job`.
