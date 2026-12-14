@@ -497,6 +497,8 @@ import re as _re
 from urllib.parse import urlsplit as _urlsplit
 
 LOGINS: dict = {}
+# Google accounts the server browser is signed in to; a saved login can use one instead of a password ("Sign in with Google").
+GOOGLE_ACCOUNTS = [a.strip().lower() for a in os.environ.get("GOOGLE_ACCOUNTS", "").split(",") if a.strip()]
 NICK_RE = _re.compile(r"^[a-z0-9][a-z0-9-]{0,29}$")
 
 
@@ -504,6 +506,9 @@ def load_logins():
     try:
         with open(os.path.join(DATA_DIR, "logins.json")) as f:
             LOGINS.update(json.load(f))
+        for v in LOGINS.values():  # tidy addresses saved with a trailing dot ("app.ahrefs.com.")
+            if isinstance(v, dict) and str(v.get("origin", "")).endswith("."):
+                v["origin"] = v["origin"].rstrip(".")
     except (OSError, ValueError):
         pass
 
@@ -526,7 +531,7 @@ def normalize_origin(addr: str):
         u = _urlsplit(addr)
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
             return None
-        return f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
+        return f"{u.scheme}://{u.hostname.rstrip('.')}" + (f":{u.port}" if u.port else "")
     except ValueError:
         return None
 
@@ -543,8 +548,9 @@ def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None =
     with LOCK:
         items = sorted(LOGINS.items())
     for nick, v in items:
-        rows += (f"<div class=card><b style='font-size:19px'>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>"
-                 f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'} &middot; password saved, hidden</p>"
+        how = (f"Sign in with Google: {e(v['google'])}" if v.get("google") else
+               f"{'Username: ' + e(v['user']) if v.get('user') else 'Password only'} &middot; password saved, hidden")
+        rows += (f"<div class=card><b style='font-size:19px'>{e(nick)}</b><p class=muted>{e(v['origin'])}<br>{how}</p>"
                  f"<form method=post action=/logins/edit><input type=hidden name=csrf value={csrf}>"
                  f"<input type=hidden name=nick value={e(nick)}><button>Edit {e(nick)}</button></form>"
                  f"<form method=post action=/logins/delete><input type=hidden name=csrf value={csrf}>"
@@ -560,32 +566,44 @@ def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None =
     return page(
         "<header class=top><h2>Saved logins</h2></header>"
         "<p><a href=/ style='font-size:17px'>&larr; Back to approvals</a></p>" + note
-        + f"<h3>Add or replace a login</h3><div class=card><form method=post action=/logins/save autocomplete=off>"
-          f"<input type=hidden name=csrf value={csrf}>"
-          f"<input name=nick value='{v('nick')}' placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
+        + (f"<h3>Edit {e(keep['orig'])}</h3>" if keep.get("orig") else "<h3>Add a login</h3>")
+        + f"<div class=card><form method=post action=/logins/save autocomplete=off><input type=hidden name=csrf value={csrf}>"
+        + (f"<input type=hidden name=orig value='{v('orig')}'>" if keep.get("orig") else "")
+        + f"<input name=nick value='{v('nick')}' placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
           f"<input name=addr value='{v('addr')}' placeholder='Address, e.g. 192.168.1.111:8085' autocapitalize=none required>"
-          f"<input name=user value='{v('user')}' placeholder='Username (empty if the site only asks for a password)' autocapitalize=none>"
-          "<input name=pw type=password placeholder='Password (leave empty to keep the saved one)'>"
-          "<button class=ok>Save login</button></form>"
-          "<p class=muted>The nickname is what Claude uses. Using the same nickname again replaces that login. "
-          "Passwords are never shown again.</p></div>"
+          + (("<label style='display:block;margin:8px 0 4px'><b>Sign in with</b></label><select name=method style='width:100%;font-size:17px;padding:8px'>"
+              + f"<option value=password{' selected' if not keep.get('method') or keep.get('method') == 'password' else ''}>Username and password</option>"
+              + "".join(f"<option value='google:{e(a)}'{' selected' if keep.get('method') == 'google:' + a else ''}>Google: {e(a)}</option>" for a in GOOGLE_ACCOUNTS)
+              + "</select><p class=muted>Google: the site's Sign in with Google button is used with that account; no password needed.</p>") if GOOGLE_ACCOUNTS else "")
+          + f"<input name=user value='{v('user')}' placeholder='Username (empty if the site only asks for a password)' autocapitalize=none>"
+          "<input name=pw type=password placeholder='Password (leave empty to keep the saved one, or for Google)'>"
+          + ("<button class=ok>Save changes</button></form><p><a href=/logins>Cancel editing</a></p>" if keep.get("orig") else
+             "<button class=ok>Save login</button></form>")
+          + "<p class=muted>The nickname is what Claude uses. Editing changes that login (its nickname too); "
+          "adding a nickname that already exists replaces it. Passwords are never shown again.</p></div>"
         + f"<h3>{count}</h3>" + rows)
 
 
 def save_login_form(d: dict):
     """Returns (ok, message)."""
     nick = clean_nick(d.get("nick", ""))
+    orig = d.get("orig", "").strip()
     origin = normalize_origin(d.get("addr", ""))
     pw = d.get("pw", "")
-    if not pw and nick:
+    method = d.get("method", "password")
+    google = method[7:].strip().lower() if method.startswith("google:") else ""
+    if google and google not in GOOGLE_ACCOUNTS:
+        google = ""
+        method = "password"
+    if not pw and nick and not google:
         with LOCK:
-            pw = LOGINS.get(nick, {}).get("password", "")
+            pw = LOGINS.get(orig or nick, {}).get("password", "")
     why = None
     if not nick:
         why = "Give it a nickname, like voidspark."
     elif not origin:
         why = "That address didn't look right. Use something like 192.168.1.111:8085"
-    elif not pw or len(pw) > 200 or len(d.get("user", "")) > 200:
+    elif not google and (not pw or len(pw) > 200 or len(d.get("user", "")) > 200):
         why = "Enter a password (up to 200 characters)."
     if why:
         audit("login_save_refused", reason=why)
@@ -593,11 +611,14 @@ def save_login_form(d: dict):
     with LOCK:
         if nick not in LOGINS and len(LOGINS) >= 1000:  # only a runaway-script guard; the list itself is never cut
             return False, "Too many saved logins. Delete one first."
-        replaced = nick in LOGINS
-        LOGINS[nick] = {"origin": origin, "user": d.get("user", "").strip(), "password": pw}
-        audit("login_saved", nick=nick, origin=origin, replaced=replaced)
+        replaced = nick in LOGINS or orig in LOGINS
+        if orig and orig != nick and orig in LOGINS:
+            del LOGINS[orig]  # editing renamed it: drop the old nickname instead of keeping both
+        LOGINS[nick] = ({"origin": origin, "user": google, "password": "", "google": google} if google else
+                        {"origin": origin, "user": d.get("user", "").strip(), "password": pw})
+        audit("login_saved", nick=nick, origin=origin, replaced=replaced, google=bool(google))
         save_logins()
-    return True, f"{'Replaced' if replaced else 'Saved'} \"{nick}\" for {origin}."
+    return True, f"{'Replaced' if replaced else 'Saved'} \"{nick}\" for {origin}" + (f" (Sign in with Google as {google})." if google else ".")
 
 
 def render_main(csrf: str) -> bytes:
@@ -757,7 +778,7 @@ class Internal(BaseHTTPRequestHandler):
         if len(p) == 3 and p[:2] == ["api", "requests"]: return self._send(*api_get(p[2]))
         if p == ["api", "logins"]:
             with LOCK:
-                return self._send(200, {k: {"origin": v["origin"], "has_user": bool(v.get("user"))} for k, v in LOGINS.items()})
+                return self._send(200, {k: {"origin": v["origin"], "has_user": bool(v.get("user")), **({"google": v["google"]} if v.get("google") else {})} for k, v in LOGINS.items()})
         if len(p) == 3 and p[:2] == ["api", "logins"]:
             with LOCK:
                 v = LOGINS.get(p[2])
@@ -836,7 +857,7 @@ class UI(BaseHTTPRequestHandler):
             return self._login_page("Please sign in again.")
         if self.path == "/logins/save":
             good, msg = save_login_form(d)
-            return self._html(render_logins(SESSIONS[sid], msg, good, None if good else {k: d.get(k, "") for k in ("nick", "addr", "user")}))
+            return self._html(render_logins(SESSIONS[sid], msg, good, None if good else {k: d.get(k, "") for k in ("nick", "addr", "user", "method", "orig")}))
         if self.path == "/logins/edit":
             nk = d.get("nick", "")
             with LOCK:
@@ -844,7 +865,8 @@ class UI(BaseHTTPRequestHandler):
             if not cur:
                 return self._html(render_logins(SESSIONS[sid], "That login no longer exists.", False))
             return self._html(render_logins(SESSIONS[sid], f"Editing {nk} in the box above. Change what you need and tap Save login. Leave the password empty to keep the saved one.", True,
-                                            {"nick": nk, "addr": cur.get("origin", ""), "user": cur.get("user", "")}))
+                                            {"nick": nk, "orig": nk, "addr": cur.get("origin", ""), "user": "" if cur.get("google") else cur.get("user", ""),
+                                             "method": ("google:" + cur["google"]) if cur.get("google") else "password"}))
         if self.path == "/logins/delete":
             with LOCK:
                 if LOGINS.pop(d.get("nick", ""), None) is not None:

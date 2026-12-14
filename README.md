@@ -1,5 +1,11 @@
-# hal9000-ops-connector
+# hal9000 ops connector
 
-A custom MCP connector for managing Docker on hal9000 with named jobs only.
+A Claude custom connector (MCP server) for administering a home server (Docker, files, a real browser) with a phone-approval step for everything that changes something.
 
-Design: https://claude.ai/artifact/WTPyeeKzS1zo3AbfEdU8Az
+- **Install on your own server with Claude:** open [`INSTALL_WITH_CLAUDE.md`](INSTALL_WITH_CLAUDE.md) and give Claude the link. It lists the accounts you need (Tailscale, Claude, optional extras) and the steps only you can do. You choose your own server name; it becomes the connector name (`<name>-ops`) and your Tailscale machine names.
+- `ops/` connector, approval service, host runner, compose templates (`compose.example.yml`, `.env.example`).
+- `chromium/` the HAL browser image (Chrome + VNC + DevTools + screen agent + scroll extension).
+- `tools/` helper scripts of the original owner (harvest/OCR, kapowarr, homarr, tab janitor, Ahrefs reader, ...): optional, adapt before use.
+- `skills/` Claude skills of the original owner's workflow: optional, adapt before use.
+
+No secrets are stored in this repo. Everything secret is generated or typed on the server and kept in a root-only `.env`.

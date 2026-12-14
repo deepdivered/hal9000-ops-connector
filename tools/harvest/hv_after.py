@@ -9,7 +9,7 @@ Usage: hv_after.py <target> [flags...]   Env for tests: HV_OUT (harvest folder),
 import sys, os, json, time, re, subprocess
 R = "/portainer/Files/AppData/Config/mythic-atd-solo"; T = "/portainer/Files/AppData/Config/hal9000-ops/tools/harvest"
 EXT = os.environ.get("HV_EXTRAS", R + "/extras"); OUT = os.environ.get("HV_OUT", EXT + "/harvest")
-target = sys.argv[1]; flags = set(sys.argv[2:]); CPUS = os.environ.get("HV_CPUS", "8"); WANT = "tables done, Docling step next"
+target = sys.argv[1]; flags = set(sys.argv[2:]); CPUS = os.environ.get("HV_CPUS", "8"); MEM = os.environ.get("HV_MEM", "16g"); WANT = "tables done, Docling step next"
 def slug_of(rel):
     return re.sub(r"\W+", "-", os.path.splitext(os.path.basename(rel))[0]).strip("-").lower()[:50]
 def st(**kw):
@@ -18,7 +18,8 @@ def st(**kw):
 def log(s):
     with open(OUT + "/_job.log", "a") as f: f.write(s + "\n")
 def dock(img, entry, args, name, extra=()):
-    cmd = ["docker", "run", "--rm", "--name", name, "--user", "1000:100", "--cpus", CPUS, "-e", "PYTHONWARNINGS=ignore", "-e", "HOME=/tmp", *extra,
+    while os.environ.get("HV_NOWAIT") is None and subprocess.run(["/portainer/Files/AppData/Config/hal9000-ops/tools/harvest/edits_busy.sh"]).returncode == 0: time.sleep(30)
+    cmd = ["docker", "run", "--rm", "--name", name, "--user", "1000:100", "--cpus", CPUS, "--memory", MEM, "--memory-swap", MEM, "-e", "PYTHONWARNINGS=ignore", "-e", "HOME=/tmp", *extra,
            "--entrypoint", "python", "-v", EXT + ":/extras:ro", "-v", T + ":/t:ro", "-v", OUT + ":/out", img, entry, *args]
     return subprocess.run(cmd, capture_output=True, text=True)
 def alive():

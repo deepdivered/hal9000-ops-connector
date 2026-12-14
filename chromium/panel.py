@@ -1,5 +1,5 @@
 import tkinter as tk, subprocess
-K=[[("Pg Up","Prior"),("Zoom +","ctrl+equal")],[("Pg Dn","Next"),("Zoom -","ctrl+minus")],[("Home","Home"),("Scroll +","shift+F8")],[("End","End"),("Scroll -","shift+F9")],[("Back","alt+Left")],[("Forward","alt+Right")],[("Reload","ctrl+r")],[("Start page","alt+Home")],[("Full screen","F11")]]
+K=[[("Pg Up","Prior"),("Zoom +","ctrl+equal")],[("Pg Dn","Next"),("Zoom -","ctrl+minus")],[("Home","Home"),("Scroll +","shift+F8")],[("End","End"),("Scroll -","shift+F9")],[("Bksp","BackSpace"),("Enter","Return")],[("Back","alt+Left"),("Fwd","alt+Right")],[("Reload","ctrl+r")],[("Start page","alt+Home")],[("Full screen","F11")]]
 r=tk.Tk(); r.configure(bg="#222"); r.title("spacer")
 try: r.attributes("-type","dock")
 except Exception: r.overrideredirect(True); r.attributes("-topmost",True)
@@ -40,6 +40,15 @@ btn=[]
 for row in K:
     for n,k in row:
         b=tk.Button(p,text=n,font=("Liberation Sans",22 if len(row)==1 else 17,"bold"),bg="#333",fg="white",command=lambda k=k,n=n:press(k,n)); bn[n]=b; btn.append(b)
+def fit(i):
+    # keep Chrome out from under the bar (the screen size changes when the VNC app connects)
+    try:
+        g=subprocess.check_output(["xdotool","getwindowgeometry","--shell",i]).decode()
+        g=dict(l.split("=") for l in g.split())
+        w,h=size(); aw=w-200
+        if int(g["X"])+int(g["WIDTH"])>aw+2 or int(g["WIDTH"])<aw-40:
+            subprocess.run(["xdotool","windowmove",i,"0","0","windowsize",i,str(aw),str(h)])
+    except Exception: pass
 def restore():
     fs=False
     try:
@@ -48,6 +57,7 @@ def restore():
             t=subprocess.check_output(["xprop","-id",i,"WM_CLASS","_NET_WM_STATE"]).decode()
             if "hrom" in t and "_NET_WM_STATE_HIDDEN" in t: subprocess.run(["xdotool","windowactivate",i])
             if "hrom" in t and "_NET_WM_STATE_FULLSCREEN" in t: fs=True
+            elif "hrom" in t and "_NET_WM_STATE_MAXIMIZED_HORZ" in t: fit(i)
     except Exception: pass
     if fs: c.withdraw()
     else: c.deiconify(); c.lift(); p.lift()

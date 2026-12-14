@@ -1,3 +1,5 @@
+> **Note:** this file was written for the original owner. For a new install, follow `INSTALL_WITH_CLAUDE.md` at the repo root; use `host/setup-stack.sh` for the final step instead of the hand-written one below.
+
 # Host setup on hal9000 (APPLIED: the claude-ops user, runner, sudo rule and SSH key are in place on the server; this file is the record)
 
 Nothing here has been run. Each step is shown to Ed and run only after a yes, one at a time, with its undo. All commands run on hal9000 as root (or with sudo).

@@ -24,6 +24,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 from urllib.parse import urlsplit, quote
 
 import httpx
@@ -45,6 +46,63 @@ APPROVER = os.environ.get("APPROVER_URL", "").rstrip("/")
 INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "")
 
 _lock = asyncio.Semaphore(1)  # one page at a time
+
+# Tabs this connector opened, kept in a file so they can still be closed after a restart or a dropped link.
+# Only tabs on this list are ever closed by the sweep; tabs Ed opens himself are never touched.
+TRACK_FILE = os.environ.get("BROWSER_TRACK_FILE", "/browser-files/downloads/.connector-tabs.json")
+ACTIVE: set = set()          # targets in use right now (open tab-tool tabs and one-shot looks)
+_last_sweep = 0.0
+
+
+def _track_load() -> set:
+    try:
+        with open(TRACK_FILE) as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def _track_save(ids: set) -> None:
+    try:
+        tmp = TRACK_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sorted(ids), f)
+        os.replace(tmp, TRACK_FILE)
+    except Exception:
+        pass
+
+
+def _track(tid: str, add: bool) -> None:
+    ids = _track_load()
+    (ids.add if add else ids.discard)(tid)
+    _track_save(ids)
+
+
+async def close_target_http(tid: str) -> None:
+    """Close a tab through Chrome's plain HTTP endpoint: works even when the debugging link for it has dropped."""
+    if not tid:
+        return
+    try:
+        base = urlsplit(CDP)
+        ip = socket.gethostbyname(base.hostname)
+        async with httpx.AsyncClient(timeout=10) as c:
+            await c.get(f"http://{ip}:{base.port or 9222}/json/close/{tid}")
+    except Exception:
+        pass
+
+
+async def sweep(force: bool = False) -> int:
+    """Close tabs this connector opened earlier but no longer uses (left by a restart or a dropped link)."""
+    global _last_sweep
+    if not force and time.monotonic() - _last_sweep < 300:
+        return 0
+    _last_sweep = time.monotonic()
+    stale = _track_load() - ACTIVE
+    for tid in stale:
+        await close_target_http(tid)
+    if stale:
+        _track_save(_track_load() - stale)
+    return len(stale)
 
 
 class BrowseError(Exception):
@@ -170,7 +228,7 @@ async def get_login(nick: str) -> dict:
         if not (ip.is_private or ip.is_loopback):
             await _approve_internet_login(nick, origin)  # every internet sign-in waits for Ed's real tap
             break
-    return {"origin": origin, "user": v.get("user") or "", "password": v.get("password") or ""}
+    return {"origin": origin, "user": v.get("user") or "", "password": v.get("password") or "", "google": (v.get("google") or "").lower()}
 
 
 async def _ws_url() -> str:
@@ -222,7 +280,8 @@ class _Session:
             check_url(p["request"]["url"])
             if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin and not getattr(self, "interactive", False):
                 # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
-                if not ((self.login_phase or "/auth/login_flow" in p["request"]["url"] or "/auth/token" in p["request"]["url"]) and _origin_of(p["request"]["url"]) == self.origin):
+                gok = getattr(self, "google_phase", False) and _origin_of(p["request"]["url"]) in (self.origin, "https://accounts.google.com")
+                if not gok and not ((self.login_phase or "/auth/login_flow" in p["request"]["url"] or "/auth/token" in p["request"]["url"]) and _origin_of(p["request"]["url"]) == self.origin):
                     raise BrowseError("signed-in pages are look-only; this request would send data")
             extra = {}
             if self.preauth and self.cred and _origin_of(p["request"]["url"]) == self.origin:
@@ -268,11 +327,14 @@ class _Session:
 async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800, login: dict | None = None):
     """Open `url`, return (session, page-session-id, context-id). Caller must call `close`."""
     check_url(url)
+    await sweep()
     ws = await websockets.connect(await _ws_url(), max_size=32 * 1024 * 1024, open_timeout=10)
     s = _Session(ws)
     try:
         target = (await s.send("Target.createTarget", {"url": "about:blank"}))["targetId"]
         s.target = target
+        ACTIVE.add(target)
+        _track(target, True)
         ctx = (await s.send("Target.getTargetInfo", {"targetId": target}))["targetInfo"].get("browserContextId")
         sid = (await s.send("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
         for m, p in (("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("Network.enable", {}),
@@ -283,7 +345,9 @@ async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800
             s.origin, s.cred = login["origin"], (login["user"], login["password"])
             s.login_status = "basic-auth pop-up answered if one appeared"
         await _goto(s, sid, url)
-        if login:
+        if login and login.get("google"):
+            await _google_sign_in(s, sid, login, url)
+        elif login:
             await _sign_in(s, sid, login, url)
             await _basic_fallback(s, sid, url)
         await asyncio.sleep(max(0.0, min(wait, 10.0)))
@@ -356,6 +420,137 @@ async def _sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
     s.login_status = ("signed in" if not (again and again.get("found")) else "a password box is still showing, so the sign-in may have failed (wrong password?)")
 
 
+_GBTN = r"""(() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const deep = (root, sel, out = []) => { root.querySelectorAll(sel).forEach(e => out.push(e)); root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deep(e.shadowRoot, sel, out); }); return out; };
+  let el = deep(document, 'iframe[src*="accounts.google.com/gsi/button"]').filter(vis)[0];
+  if (!el) {
+    const re = /(sign|log)\s*in with google|continue with google|sign up with google/i;
+    const c = deep(document, 'button,a,[role=button],div,span').filter(e => vis(e) && re.test((e.innerText || e.getAttribute('aria-label') || '').trim()) && (e.innerText || '').length < 60);
+    c.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+    el = c[0];
+  }
+  if (!el) return null;
+  el.scrollIntoView({block: 'center'});
+  const r = el.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+})()"""
+
+_GPICK = r"""((email) => {
+  const t = (document.body ? document.body.innerText : '').toLowerCase();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  let el = [...document.querySelectorAll('[data-identifier],[data-email]')].filter(e => vis(e) &&
+           ((e.getAttribute('data-identifier') || e.getAttribute('data-email') || '').toLowerCase() === email))[0];
+  if (!el) el = [...document.querySelectorAll('li,div[role=link],div[role=button]')].filter(e => vis(e) && (e.innerText || '').toLowerCase().includes(email) && (e.innerText || '').length < 120)
+                  .sort((a, b) => a.innerText.length - b.innerText.length)[0];
+  let pt = null;
+  if (el) { el.scrollIntoView({block: 'center'}); const r = el.getBoundingClientRect(); pt = {x: r.left + r.width / 2, y: r.top + r.height / 2}; }
+  return {host: location.hostname, text: t.slice(0, 1500), pick: pt};
+})"""
+
+
+async def _click_at(s: _Session, sid: str, x: float, y: float) -> None:
+    for t in ("mouseMoved", "mousePressed", "mouseReleased"):
+        await s.send("Input.dispatchMouseEvent", {"type": t, "x": x, "y": y, "button": "left", "clickCount": 1}, sid)
+
+
+def _google_needs(text: str) -> str:
+    t = text.lower()
+    if any(k in t for k in ("enter your password", "2-step verification", "verify it", "check your phone", "get a verification code",
+                            "security key", "passkey", "try another way", "enter a code", "email or phone")):
+        return "Google needs Ed (password, code or phone tap)"
+    if any(k in t for k in ("wants access to your google account", "wants to access your google account", "to continue to", "sign in to")) and \
+            ("continue" in t or "allow" in t):
+        return "Google is asking Ed to share his account with this site for the first time"
+    return ""
+
+
+async def _google_sign_in(s: _Session, sid: str, login: dict, target: str) -> None:
+    """Saved login set to 'Sign in with Google': click the site's Google button and pick the saved account.
+    The server browser is already signed in to Ed's Google accounts, so no password is typed. Anything Google
+    asks beyond picking the account (password, code, phone tap, first-time sharing) is left open for Ed."""
+    email = login["google"]
+
+    async def ev(expr, sess=sid):
+        return (await s.send("Runtime.evaluate", {"expression": expr, "returnByValue": True}, sess))["result"].get("value")
+
+    async def here():
+        return _origin_of((await ev("location.href")) or "")
+
+    if await here() != login["origin"]:
+        s.login_status = "the page is not at the saved address, so Google sign-in was not started"
+        return
+    pt = None
+    for _ in range(25):
+        pt = await ev(_GBTN)
+        if pt:
+            break
+        await asyncio.sleep(0.2)
+    if not pt:
+        s.login_status = "no Sign in with Google button showing (probably already signed in)"
+        return
+    s.google_phase = True
+    before = {t["targetId"] for t in (await s.send("Target.getTargets", {}))["targetInfos"]}
+    await _click_at(s, sid, pt["x"], pt["y"])
+    where, wsid = None, None
+    for _ in range(50):  # up to 10 s for Google's page or pop-up window
+        await asyncio.sleep(0.2)
+        if (await here()) == "https://accounts.google.com":
+            where, wsid = "page", sid
+            break
+        for t in (await s.send("Target.getTargets", {}))["targetInfos"]:
+            if t["targetId"] not in before and t.get("type") == "page" and "accounts.google.com" in t.get("url", ""):
+                wsid = (await s.send("Target.attachToTarget", {"targetId": t["targetId"], "flatten": True}))["sessionId"]
+                where = "pop-up"
+                break
+        if where:
+            break
+    if not where:
+        s.google_phase = False
+        s.login_status = ("clicked Sign in with Google" + (", and the site signed in by itself" if (await here()) == login["origin"] else "") +
+                          "; Google's account page did not appear")
+        return
+    status, picks = "", 0
+    for _ in range(12):  # a few Google steps, at most a few steps
+        await asyncio.sleep(0.8)
+        try:
+            g = await ev(_GPICK + "(%s)" % json.dumps(email), wsid)
+        except Exception:
+            g = None
+        if not g:  # the pop-up closed: Google finished
+            break
+        if g["host"] != "accounts.google.com":
+            break
+        need = _google_needs(g["text"])
+        if need:
+            status = need + "; the Google " + where + " is open in the server browser for him to finish"
+            break
+        if g.get("pick"):
+            picks += 1
+            if picks > 2:
+                status = "Google kept showing the account list after picking " + email + "; the Google " + where + " is open in the server browser"
+                break
+            await _click_at(s, wsid, g["pick"]["x"], g["pick"]["y"])
+            await asyncio.sleep(2.0)
+        elif "choose an account" in g["text"]:
+            status = email + " is not in Google's account list in the server browser (Ed needs to add it there)"
+            break
+    s.google_phase = False
+    if status:
+        s.login_status = status
+        return
+    for _ in range(30):
+        if (await here()) == login["origin"]:
+            break
+        await asyncio.sleep(0.3)
+    if (await here()) == login["origin"]:
+        await _goto(s, sid, target)
+        s.login_status = "signed in with Google as " + email
+    else:
+        s.login_status = "picked Google account %s, but the page has not come back to the saved address yet" % email
+
+
 def _doc_status(s: _Session):
     st = None
     for e in s.events:
@@ -379,13 +574,24 @@ async def _basic_fallback(s: _Session, sid: str, url: str) -> None:
 
 
 async def close(s: _Session, ctx) -> None:
+    tid = getattr(s, "target", None)
+    closed = False
     try:
-        if getattr(s, "target", None):
-            await s.send("Target.closeTarget", {"targetId": s.target})
+        if tid and not s.reader.done():
+            await asyncio.wait_for(s.send("Target.closeTarget", {"targetId": tid}), 8)
+            closed = True
     except Exception:
         pass
+    if tid and not closed:
+        await close_target_http(tid)       # the debugging link is gone or stuck: close it the plain way
+    if tid:
+        ACTIVE.discard(tid)
+        _track(tid, False)
     s.reader.cancel()
-    await s.ws.close()
+    try:
+        await s.ws.close()
+    except Exception:
+        pass
 
 
 async def run(url: str, what: str, **kw):

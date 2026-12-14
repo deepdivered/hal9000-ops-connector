@@ -1,9 +1,10 @@
+# DEPRECATED: use compose.example.yml (adds the HAL browser, builds images locally, takes names from .env). Kept for reference only.
 # hal9000 Ops Connector, Step 3: read-only tools PLUS shell commands with phone approval.
 # DO NOT deploy until the host setup in HOST_SETUP.md is done. Replaces the Step 2 stack.
 #
 # Set these in the Portainer stack's "Environment variables":
 #   TS_AUTHKEY          single-use Tailscale key for the connector (public Funnel address)
-#   TS_DOMAIN           e.g. hal9000-ops.tailf9328.ts.net
+#   TS_DOMAIN           e.g. myserver-ops.tailXXXX.ts.net
 #   SECRET_PATH         random string, 32+ characters (secret part of the connector URL)
 #   TS_AUTHKEY_APPROVE  second single-use Tailscale key, for the approval page
 #   SIGNING_SECRET      random string, 40+ characters (same value goes in /etc/claude-ops/secret on the host)

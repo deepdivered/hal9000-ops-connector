@@ -161,7 +161,7 @@ def book(base, root, slug, rel):
     doc = fitz.open(pdf) if os.path.exists(pdf) else None
     plan = scan(doc) if doc else {}; ovr = override(base, slug); force = [x for x in os.environ.get('FORCE', '').split(',') if x]
     cnt = dict(text=0, ruled=0, trimmed=0, toc=0, check=0, nopdf=0 if doc else len(tabs))
-    out = []
+    out = []; cells.USED.clear()
     for t in tabs:
         t = dict(t); flags = []; t['profile'] = 'text'
         die = t.get('die'); cands = {'text': t['rows']}
@@ -178,6 +178,8 @@ def book(base, root, slug, rel):
                 try: r2 = cells.cells_for_join(doc, t)
                 except Exception: r2 = None
                 if r2: r = r2; flags.append('router:joined')
+            if not r and cells.LAST.get('dup') and t['kind'] == 'paired':  # the paired-column detector re-found a grid the list detector already read
+                cnt['dupdrop'] = cnt.get('dupdrop', 0) + 1; continue
             if r:
                 cands['cells'] = r; t['cells_sure'] = cells.LAST.get('score', 0); t['cells_ev'] = dict(cells.LAST.get('ev', {})); t['cells_weak'] = list(cells.LAST.get('weak', []))
         sc = {k: score(v, die) for k, v in cands.items()}
@@ -200,6 +202,11 @@ def book(base, root, slug, rel):
         if sum(1 for r in t['rows'] if PAGEREF.search(r['text'])) >= 0.6 * len(t['rows']):
             t['status'] = 'toc'; cnt['toc'] += 1
         t['plan'] = profs; t['scores'] = sc; t['score'] = sc.get(t['profile'], sc['text'])
+        rr = t['rows']  # an untitled ruled grid (rows 1-N x columns 1-M from the cell reader): record its shape and give it a findable title
+        if t['profile'] == 'cells' and (not t.get('title') or t.get('status') == 'paired') and t.get('cells_sure', 0) >= 4 and 2 <= len(rr) <= 6 and [r['lo'] for r in rr] == list(range(1, len(rr) + 1)) and all(r['lo'] == r['hi'] for r in rr) \
+                and len({len(r.get('cells', [])) for r in rr}) == 1 and 2 <= len(rr[0].get('cells', [])) <= 6:
+            if t.get('status') == 'paired': t['status'] = 'ok-inferred'; t['title_draft'] = t.get('title', ''); flags.append('grid:from-paired-detector')  # its grid is unique on the page (duplicates were dropped above)
+            t['grid'] = [len(rr), len(rr[0]['cells'])]; t['title'] = 'Grid %dx%d: %s ... %s' % (len(rr), len(rr[0]['cells']), rr[0]['cells'][0], rr[-1]['cells'][-1])
         if flags: t['flags'] = flags; cnt['check'] += 1
         cnt['ruled' if t['profile'] == 'ruled' else 'text'] += 1; cnt['cells'] = cnt.get('cells', 0) + (t['profile'] == 'cells')
         out.append(t)
@@ -285,6 +292,7 @@ if __name__ == '__main__':
         args = [x for x in args if x.split('=', 1)[0] in keep]
     for a in args:
         slug, rel = a.split('=', 1)
+        _LC.clear()  # page-line cache is per book; never let it grow across the whole run
         c = book(base, root, slug, rel)
         if c is None: print(slug, 'no tables2.json'); continue
         lines.append('\t'.join([slug] + [str(c[k]) for k in ('text', 'ruled', 'trimmed', 'toc', 'check', 'nopdf')]))

@@ -1,0 +1,191 @@
+# Full ops stack for ONE owner, with the HAL browser. Copy to  /portainer/Files/AppData/Config/hal9000-ops/compose.yml
+# next to a root-only .env made from ../.env.example (see INSTALL_WITH_CLAUDE.md at the repo root).
+# Every name below comes from .env: SERVER_NAME (your server's name), OWNER_NAME, REPO_DIR (this repo on the server).
+# Nothing here is a secret. Images are BUILT LOCALLY from this repo (nothing is pulled from a private registry).
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      VOLUMES: "1"
+      INFO: "1"
+      SYSTEM: "1"
+      POST: "0"
+      EXEC: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      SWARM: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      PLUGINS: "0"
+      AUTH: "0"
+      DISTRIBUTION: "0"
+      SESSION: "0"
+      NODES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [back]
+    security_opt: ["no-new-privileges:true"]
+
+  ops-connector:
+    image: ${SERVER_NAME}-ops-connector:local
+    build: ${REPO_DIR}/ops
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    environment:
+      SERVER_NAME: ${SERVER_NAME}          # shown in the connector name ("<name>-ops") and in tool descriptions
+      OWNER_NAME: ${OWNER_NAME}
+      PUBLIC_HOST: ${TS_DOMAIN}
+      SECRET_PATH: ${SECRET_PATH}
+      DOCKER_API: http://docker-proxy:2375
+      APPROVER_URL: http://approver:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      SSH_HOST: host.docker.internal
+      SSH_PORT: ${SSH_PORT:-22}
+      SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
+      SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
+      BROWSER_CDP: http://chromium:9223
+      BROWSER_BLOCK: ${BROWSER_BLOCK:?set BROWSER_BLOCK in .env}
+      BROWSER_ALLOW_INTERNET: ${BROWSER_ALLOW_INTERNET:-1}
+      BROWSER_OWN_HOSTS: ${BROWSER_OWN_HOSTS:-}
+      BROWSER_INTERNET_LOGINS: ${BROWSER_INTERNET_LOGINS:-}
+      POOL_HOST_DIR: ${POOL_HOST_DIR}
+      # OPS_NOTES_FILE: /notes/instructions.txt   # optional: replace the built-in instructions with your own text (mount it below)
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files
+      - /portainer/Files/AppData/Config/hal9000-ops/tmp:/browser-files/downloads
+      - ${POOL_HOST_DIR}:/pool-downloads
+      # - /portainer/Files/AppData/Config/hal9000-ops/notes:/notes:ro
+    depends_on: [docker-proxy, approver, chromium-cdp]
+    networks: [front, back, approve, browse]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The HAL browser: real Chrome on a virtual screen, VNC on 5900 (only on your LAN/tailnet), driven by the connector over 9223.
+  # Build: docker compose build chromium   (see chromium/README.md for the VNC password file and the scroll extension)
+  chromium:
+    image: ${SERVER_NAME}-chromium:chrome
+    build: ${REPO_DIR}/chromium
+    restart: unless-stopped
+    hostname: chromium
+    user: "10001:1000"
+    environment:
+      TZ: ${TZ:-UTC}
+      SCREEN: 1920x1080x24
+    volumes:
+      - /portainer/Files/AppData/Config/chromium/config:/config
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/browser-files/.incoming:/browser-files/.incoming
+      - ${REPO_DIR}/chromium/screen-agent:/screen-agent:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/tmp:/show-tmp:ro
+      - ${POOL_HOST_DIR}:/pool-downloads
+      - ${REPO_DIR}/chromium/start.sh:/start.sh:ro
+      - ${REPO_DIR}/chromium/panel.py:/panel.py:ro
+      - /portainer/Files/AppData/Config/chromium/policies:/etc/opt/chrome/policies/managed:ro
+    ports: ["5900:5900"]
+    shm_size: 1gb
+    mem_limit: 4g
+    memswap_limit: 4g
+    security_opt: ["seccomp:unconfined"]
+    networks: [browse, browse-out]
+
+  chromium-cdp:
+    image: alpine/socat:latest
+    restart: unless-stopped
+    command: ["tcp-listen:9223,fork,reuseaddr", "tcp:127.0.0.1:9222"]
+    network_mode: "service:chromium"
+    depends_on: [chromium]
+
+  # Optional weekly Ahrefs reader (needs your own Ahrefs account signed in inside the browser). Build: see tools/ahrefs-reader/.
+  # ahrefs-reader:
+  #   image: ${SERVER_NAME}-ahrefs-reader:local
+  #   restart: unless-stopped
+  #   environment:
+  #     BROWSER_CDP: http://chromium:9223
+  #     AHREFS_SITES: example.com=1234567        # domain=Ahrefs project id, comma separated
+  #   volumes:
+  #     - /portainer/Files/AppData/Config/seo-youtube/out/scripts/ahrefs-web:/out
+  #   networks: [browse]
+  #   mem_limit: 128m
+
+  approver:
+    image: ${SERVER_NAME}-ops-approver:local
+    build: ${REPO_DIR}/ops/approver
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    environment:
+      SIGNING_SECRET: ${SIGNING_SECRET}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      APPROVE_PIN: ${APPROVE_PIN}
+      PROTECTED: ${PROTECTED:-}              # comma separated container names the approval page warns about
+      GOOGLE_ACCOUNTS: ${GOOGLE_ACCOUNTS:-}  # Google accounts YOU signed in to inside the browser (enables "Sign in with Google" logins)
+    volumes:
+      - approver-data:/data
+    networks: [approve, ui, egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Public (Funnel) door for the connector. Hostname = <SERVER_NAME>-ops, so YOUR tailnet shows YOUR name.
+  tailscale:
+    image: tailscale/tailscale:v1.104.7
+    restart: unless-stopped
+    hostname: ${SERVER_NAME}-ops
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: ${SERVER_NAME}-ops
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on: [ops-connector]
+    networks: [front]
+    security_opt: ["no-new-privileges:true"]
+
+  # No Funnel here: the phone approval page is reachable only from devices on your own tailnet.
+  tailscale-approve:
+    image: tailscale/tailscale:v1.104.7
+    restart: unless-stopped
+    hostname: ${SERVER_NAME}-approve
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_APPROVE}
+      TS_HOSTNAME: ${SERVER_NAME}-approve
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://approver:8081"}}}}}'
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
+    volumes:
+      - tailscale-approve-state:/var/lib/tailscale
+    depends_on: [approver]
+    networks: [front, ui]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  tailscale-state:
+  tailscale-approve-state:
+  approver-data:
+
+networks:
+  front: {}
+  back:
+    internal: true    # the Docker proxy has no route to the internet
+  approve:
+    internal: true    # connector <-> approver only
+  ui:
+    internal: true    # approver <-> its tailscale container only
+  egress: {}          # the approver's way out (push notifications etc.)
+  browse:
+    internal: true    # connector <-> browser debugging port only
+  browse-out: {}      # the browser's way out to the home network and internet

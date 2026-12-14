@@ -264,15 +264,24 @@ def chains(page):
     return res
 
 
+USED = set()  # (page, grid signature) already handed to a table in this book run
+def _key(ch): return tuple(str(r.get('text', ''))[:20] for r in ch['rows'][:3])
 def cells_for(doc, t):
+    """Grid for table t. Several grids on one page each get their own (unused ones first, then best word agreement with the draft).
+    If every matching grid is already taken by another table on the page, LAST['dup'] is set and None returned: t is a duplicate detection."""
     if t['page'] < 1 or t['page'] > len(doc): return None
     want = t['rows']; best = None
     for ch in chains(doc[t['page'] - 1]):
         if ch['first'] != want[0]['lo']: continue
         d = abs(len(ch['rows']) - len(want))
-        if d <= 3 and (best is None or d < best[0]): best = (d, ch)
+        if d > 3: continue
+        k = (t['page'], _key(ch)); rank = (d, k in USED, -_agree(want, ch['rows']))
+        if best is None or rank < best[0]: best = (rank, ch, k)
     LAST.clear()
-    if best: LAST.update(score=best[1].get('score', 0), ev=best[1].get('ev', {}), weak=best[1].get('weak', []))
+    if best and best[2] in USED:
+        LAST['dup'] = True; return None
+    if best:
+        USED.add(best[2]); LAST.update(score=best[1].get('score', 0), ev=best[1].get('ev', {}), weak=best[1].get('weak', []))
     return best[1]['rows'] if best else None
 
 
