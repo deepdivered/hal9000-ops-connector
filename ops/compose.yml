@@ -1,5 +1,5 @@
-# Live hal9000-ops stack, copied from the server on 2026-12-12.
-# Secrets come from the stack's .env file (never committed).
+# Live hal9000-ops stack, copied from the server on 2026-12-24.
+# Secrets, account names and site ids come from the stack's .env file (never committed).
 services:
   docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
@@ -31,7 +31,7 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   ops-connector:
-    image: hal9000-ops-connector:pooldl
+    image: hal9000-ops-connector:savedlogin
     labels: ["com.centurylinklabs.watchtower.enable=false"]
     restart: unless-stopped
     environment:
@@ -54,35 +54,16 @@ services:
       - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files
       - /portainer/Files/AppData/Config/hal9000-ops/tmp:/browser-files/downloads
       - /srv/mergerfs/storage/storage/downloads:/pool-downloads
-    depends_on: [docker-proxy, approver, browser, chromium-cdp]
+    depends_on: [docker-proxy, approver, chromium-cdp]
     networks: [front, back, approve, browse]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Look-only browser: debugging port only on the internal browse network, nothing published.
-  browser:
-    image: chromedp/headless-shell:159.0.8154.34
-    restart: unless-stopped
-    command: ["--disable-gpu", "--no-first-run", "--user-data-dir=/tmp/profile"]
-    user: "10001:10001"
-    read_only: true
-    tmpfs: ["/tmp:size=256m,mode=1777"]
-    shm_size: 256m
-    mem_limit: 1g
-    pids_limit: 256
-    cpus: 1.5
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    networks: [browse, browse-out]
-    volumes:
-      - /portainer/Files/AppData/Config/hal9000-ops/browser-files:/browser-files:ro
-      - /portainer/Files/AppData/Config/hal9000-ops/browser-files/.incoming:/browser-files/.incoming
-
   # Ed's own Chromium: web view on port 3000, saved profile in /config. The tools drive it over 9223 on the internal browse network.
   chromium:
-    image: hal9000-chromium:chrome
+    image: hal9000-chromium:tiger
     restart: unless-stopped
     hostname: chromium
     user: "10001:1000"
@@ -96,8 +77,13 @@ services:
       - /portainer/Files/AppData/Config/chromium/screen-agent:/screen-agent:ro
       - /portainer/Files/AppData/Config/hal9000-ops/tmp:/show-tmp:ro
       - /srv/mergerfs/storage/storage/downloads:/pool-downloads
+      - /portainer/Files/AppData/Config/hal9000-ops/tools/chromium-lite/start.sh:/start.sh:ro
+      - /portainer/Files/AppData/Config/chromium-plain/panel.py:/panel.py:ro
+      - /portainer/Files/AppData/Config/chromium/policies:/etc/opt/chrome/policies/managed:ro
     ports: ["5900:5900"]
     shm_size: 1gb
+    mem_limit: 4g
+    memswap_limit: 4g
     security_opt: ["seccomp:unconfined"]
     networks: [browse, browse-out]
 
@@ -108,8 +94,22 @@ services:
     network_mode: "service:chromium"
     depends_on: [chromium]
 
+  # Weekly Ahrefs reader: once a week (random time Mon-Wed) copies Ed's Ahrefs overview pages from his server browser
+  # into seo-youtube/out/scripts/ahrefs-web for the Command Center. Look-only; reaches only the browser.
+  ahrefs-reader:
+    image: hal9000-ops-ahrefs-reader:v9
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    environment:
+      BROWSER_CDP: http://chromium:9223
+      AHREFS_SITES: ${AHREFS_SITES:-}
+    volumes:
+      - /portainer/Files/AppData/Config/seo-youtube/out/scripts/ahrefs-web:/out
+    networks: [browse]
+    mem_limit: 128m
+
   approver:
-    image: hal9000-ops-approver:bigcmd
+    image: hal9000-ops-approver:logindot
     labels: ["com.centurylinklabs.watchtower.enable=false"]
     restart: unless-stopped
     environment:
@@ -117,6 +117,7 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
       APPROVE_PIN: ${APPROVE_PIN}
       PROTECTED: caddy,ubooquity-companion,Ubooquity
+      GOOGLE_ACCOUNTS: ${GOOGLE_ACCOUNTS:-}
     volumes:
       - approver-data:/data
     networks: [approve, ui, egress]
@@ -134,7 +135,7 @@ services:
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"
       TS_SERVE_CONFIG: /tmp/serve.json
-      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true},"10000":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:8443":{"Handlers":{"/":{"Proxy":"http://solo-play:8085"}}},"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"},"/rpg/":{"Proxy":"http://rpg-engine:8000"}}},"$${TS_CERT_DOMAIN}:10000":{"Handlers":{"/api/mcp":{"Proxy":"http://192.168.1.111:8123/api/mcp"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true,"$${TS_CERT_DOMAIN}:10000":true}}'
+      SERVE_JSON: '{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true},"10000":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:8443":{"Handlers":{"/":{"Proxy":"http://solo-play:8085"}}},"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://ops-connector:8000"},"/rpg/":{"Proxy":"http://rpg-engine:8000"},"/seo/":{"Proxy":"http://192.168.1.111:3017/mcp/"}}},"$${TS_CERT_DOMAIN}:10000":{"Handlers":{"/api/mcp":{"Proxy":"http://192.168.1.111:8123/api/mcp"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":true,"$${TS_CERT_DOMAIN}:10000":true}}'
     entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SERVE_JSON\" > /tmp/serve.json && exec /usr/local/bin/containerboot"]
     volumes:
       - tailscale-state:/var/lib/tailscale
