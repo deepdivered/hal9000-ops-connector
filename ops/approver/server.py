@@ -523,7 +523,7 @@ def save_logins():
 
 
 def normalize_origin(addr: str):
-    """'192.168.1.111:8085/x' or 'http://192.168.1.111:8085/x' -> 'http://192.168.1.111:8085', or None."""
+    """'192.168.1.50:8085/x' or 'http://192.168.1.50:8085/x' -> 'http://192.168.1.50:8085', or None."""
     addr = addr.strip()
     if "://" not in addr:
         addr = "http://" + addr  # people leave the http:// off
@@ -570,7 +570,7 @@ def render_logins(csrf: str, msg: str = "", ok: bool = True, keep: dict | None =
         + f"<div class=card><form method=post action=/logins/save autocomplete=off><input type=hidden name=csrf value={csrf}>"
         + (f"<input type=hidden name=orig value='{v('orig')}'>" if keep.get("orig") else "")
         + f"<input name=nick value='{v('nick')}' placeholder='Nickname, e.g. voidspark' autocapitalize=none required>"
-          f"<input name=addr value='{v('addr')}' placeholder='Address, e.g. 192.168.1.111:8085' autocapitalize=none required>"
+          f"<input name=addr value='{v('addr')}' placeholder='Address, e.g. 192.168.1.50:8085' autocapitalize=none required>"
           + (("<label style='display:block;margin:8px 0 4px'><b>Sign in with</b></label><select name=method style='width:100%;font-size:17px;padding:8px'>"
               + f"<option value=password{' selected' if not keep.get('method') or keep.get('method') == 'password' else ''}>Username and password</option>"
               + "".join(f"<option value='google:{e(a)}'{' selected' if keep.get('method') == 'google:' + a else ''}>Google: {e(a)}</option>" for a in GOOGLE_ACCOUNTS)
@@ -602,7 +602,7 @@ def save_login_form(d: dict):
     if not nick:
         why = "Give it a nickname, like voidspark."
     elif not origin:
-        why = "That address didn't look right. Use something like 192.168.1.111:8085"
+        why = "That address didn't look right. Use something like 192.168.1.50:8085"
     elif not google and (not pw or len(pw) > 200 or len(d.get("user", "")) > 200):
         why = "Enter a password (up to 200 characters)."
     if why:

@@ -1,0 +1,11 @@
+EXAMPLE ONLY. The connector already has good built-in instructions, so this file is optional.
+To use your own: copy this file on your server, rewrite every line for your setup, and point OPS_NOTES_FILE at it.
+It replaces the built-in instructions completely. Never put passwords, keys, PINs or the connector address in it.
+
+This connector gives you SHELL ACCESS to <your server name> (<your name>'s server), including sudo.
+HOW IT WORKS: look-only commands run at once. Everything else waits for my Approve tap on my phone.
+CARE: ask before restarting <containers that must stay up>.
+FOLDERS: scratch files go in <folder>, backups in <folder>, finished results in <folder>.
+SHOWING ME THINGS: use links that start with https://<your-server>.<your-tailnet>.ts.net
+STYLE: <how you like replies: short, plain words, and so on>
+SIGN-INS: I do all sign-ins, codes and payments myself.

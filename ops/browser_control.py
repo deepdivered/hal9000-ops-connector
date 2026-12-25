@@ -171,9 +171,11 @@ async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False, shot_wan
     return _redact(tab, info), (base64.b64decode(shot["data"]) if shot else None)
 
 
+VIEW_URL = os.environ.get("BROWSER_VIEW_URL", "").strip() or "(the server's VNC screen, port 5900)"  # your own noVNC link
+
 GOOGLE_ED = ("Ed is needed: Google wants his password or a verification step. Leave this tab open (it is a real tab in the "
-             "server browser), tell Ed in one short line what Google is asking for, and send him to the noVNC viewer http://hal9000-admin.tailf9328.ts.net:6080/vnc.html?autoconnect=true&resize=scale "
-             "(LAN: http://192.168.1.111:6080/vnc.html) to finish it there. But first, if Chrome has a saved login for this account, use it (Ed allows this, Dec 18): click the email or password box and pick the saved entry from Chrome's autofill list; Chrome fills it and you never type or see the password. Only codes, phone steps or a missing saved entry need Ed. When he says done, continue in this tab.")
+             "server browser), tell Ed in one short line what Google is asking for, and send him to the browser viewer " + VIEW_URL +
+             " to finish it there. But first, if Chrome has a saved login for this account, use it (Ed allows this, Dec 18): click the email or password box and pick the saved entry from Chrome's autofill list; Chrome fills it and you never type or see the password. Only codes, phone steps or a missing saved entry need Ed. When he says done, continue in this tab.")
 
 
 def _google_step(href: str, text: str) -> str:

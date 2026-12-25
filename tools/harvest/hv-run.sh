@@ -3,7 +3,7 @@
 # Usage (needs sudo for Docker):  sudo sh hv-run.sh [-w] [-o OUTDIR] script.py [args...]
 #   -w          mount extras read-write (default read-only)
 #   -o OUTDIR   host folder mounted at /out (default: none)
-# Inside the container: tools are at /t, books and harvest output at /extras. Runs as deepdivered (1000:100).
+# Inside the container: tools are at /t, books and harvest output at /extras. Runs as uid 1000, gid 100.
 R=/portainer/Files/AppData/Config/mythic-atd-solo
 MODE=ro; OUTV=""
 while [ $# -gt 0 ]; do

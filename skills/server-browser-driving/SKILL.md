@@ -17,7 +17,7 @@ Treat the server browser like a headless one. Use the cheapest tool that works: 
 - The tools cannot type into password boxes. Ed signs in himself; never type his passwords, keys or card numbers, and never pay or sign up for anything.
 
 ## Showing Ed things
-- Put the file in /portainer/Files/AppData/Config/hal9000-ops/browser-files/show/ and open it as a normal tab (file:///browser-files/show/<name>). He views the server browser through noVNC (container `novnc`, port 6080), not port 3001. Give him this link with scale-to-fit on: http://192.168.1.111:6080/vnc.html?autoconnect=true&resize=scale (the Chromium container's own VNC is on 5900, which noVNC connects to). Never guess a port or Tailscale hostname: check list_containers first, and say if a link is untested. Use the show-on-hal-browser skill for the clickable-link version.
+- Put the file in /portainer/Files/AppData/Config/hal9000-ops/browser-files/show/ and open it as a normal tab (file:///browser-files/show/<name>). He views the server browser through noVNC (container `novnc`, port 6080), not port 3001. Give him this link with scale-to-fit on: http://<your-server-ip>:6080/vnc.html?autoconnect=true&resize=scale (the Chromium container's own VNC is on 5900, which noVNC connects to). Never guess a port or Tailscale hostname: check list_containers first, and say if a link is untested. Use the show-on-hal-browser skill for the clickable-link version.
 - If something looks wrong on his phone (missing side panel), suggest reload or a private tab.
 
 ## Downloads and cleanup

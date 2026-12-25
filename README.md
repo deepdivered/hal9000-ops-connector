@@ -8,4 +8,4 @@ A Claude custom connector (MCP server) for administering a home server (Docker, 
 - `tools/` helper scripts of the original owner (book harvester/OCR, tab janitor, browser start scripts, ...): optional, adapt before use.
 - `skills/` Claude skills of the original owner's workflow: optional, adapt before use.
 
-No secrets are stored in this repo. Everything secret is generated or typed on the server and kept in a root-only `.env`.
+**Use your own secrets.** You create your own keys, PIN, passwords and accounts, and replace every `<placeholder>` with your own details (see "Use your own secrets and details" in the install guide). No secrets are stored in this repo. Everything secret is generated or typed on the server and kept in a root-only `.env`.

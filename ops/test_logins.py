@@ -34,9 +34,9 @@ try:
     ui.post("/login", data={"pin": PIN})
     csrf = re.search(r"name=csrf value=([a-f0-9]+)", ui.get("/logins").text).group(1)
     save = lambda **kw: ui.post("/logins/save", data={"csrf": csrf, **kw}).text
-    check("save works", "Saved &quot;voidspark&quot;" in save(nick="Voidspark", addr="http://192.168.1.111:8085/some/page", user="ed", pw=PW))
-    check("nickname with spaces/underscores is tidied", "gamebook-reader" in save(nick="Gamebook_Reader ", addr="192.168.1.111:8086", user="", pw="x2"))
-    check("address without http:// is accepted", "http://192.168.1.111:8086" in ui.get("/logins").text)
+    check("save works", "Saved &quot;voidspark&quot;" in save(nick="Voidspark", addr="http://192.168.1.50:8085/some/page", user="ed", pw=PW))
+    check("nickname with spaces/underscores is tidied", "gamebook-reader" in save(nick="Gamebook_Reader ", addr="192.168.1.50:8086", user="", pw="x2"))
+    check("address without http:// is accepted", "http://192.168.1.50:8086" in ui.get("/logins").text)
     check("third login accepted too", "Saved &quot;third&quot;" in save(nick="third", addr="http://192.168.1.50:3000", user="a", pw="x3"))
     page3 = ui.get("/logins").text
     check("all three listed and counted", "3 saved logins" in page3 and all(n in page3 for n in ("voidspark", "gamebook-reader", "third")))

@@ -187,7 +187,7 @@ try:
     a3 = api.post("/api/requests", json={"command": "sudo docker restart caddy", "reason": "t", "undo": "x"}).json()
     check("Docker on protected containers still waits for a tap", a3["status"] == "pending")
     check("the page says why it is waiting", "Auto-approve is on, but this waits" in ui.get("/").text)
-    a3b = api.post("/api/requests", json={"command": "sudo -u deepdivered git -C /opt/ubooquity-companion pull", "reason": "t", "undo": "x"}).json()
+    a3b = api.post("/api/requests", json={"command": "sudo -u someuser git -C /opt/ubooquity-companion pull", "reason": "t", "undo": "x"}).json()
     check("a folder named like a protected container does NOT block auto-approve", a3b["status"] == "approved")
     check("auto-approved items are labelled in the log", "auto-approve mode" in ui.get("/").text)
     ui.post("/auto-off", data={"csrf": csrf})

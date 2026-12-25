@@ -82,12 +82,22 @@ Table row 4. Then in a new chat the owner asks Claude: "run `ls /tmp` on the ser
 
 ### 10. Optional extras
 - `tools/` holds the owner's helper scripts (harvest/OCR, tab janitor, chromium-lite, memlog, check). They were written for the original install: before using one, read it and replace hostnames, IPs and folder names. Copy only what the owner wants into `/portainer/Files/AppData/Config/hal9000-ops/tools/`.
-- `skills/` are Claude skills describing the original owner's workflow. Their text mentions the original server (`hal9000`, `Ed`, a tailnet and LAN addresses). Adapt (replace names and addresses) before saving them as the owner's own skills.
-- `ops/profiles/ed-notes.txt` is the original owner's personal instruction text. Do **not** use it; the built-in generic instructions are used unless the owner sets `OPS_NOTES_FILE`.
+- `skills/` are Claude skills describing the original owner's workflow. Addresses are placeholders such as `<your-server-ip>` and `<your-tailnet>`, and the text still uses the names `hal9000` and `Ed`. Adapt (replace names and addresses) before saving them as the owner's own skills.
+- `ops/profiles/example-notes.txt` is an example of personal instructions for Claude. It is optional: the built-in instructions are used unless the owner writes their own file and sets `OPS_NOTES_FILE`.
 - `ask_claude_code` needs Claude Code installed under a user `claude-code`, `ops/host/cc-job` copied to `.../hal9000-ops/tools/claude-code/cc-job`, and the owner's own Claude login (row 8).
 
 ## If an earlier install used the old files
 Old versions pulled images from `ghcr.io/deepdivered/...` (not available) and named the Tailscale machines `hal9000-ops` / `hal9000-approve`. Stop that stack (`docker compose down` in its folder), remove the old machines in the Tailscale admin console, generate fresh auth keys, and follow the steps above. The old `.env` secrets can be kept only if the owner wants; otherwise delete it.
 
-## Safe to share
-This repo contains no secrets. Personal identifiers of the original owner remain in a few helper scripts and skill texts (tailnet name, LAN addresses, site names): they are not credentials, but replace them with your own.
+## Use your own secrets and details
+This repo contains no passwords, keys, tokens or PINs, and no server addresses of the original owner. Everything private is yours to create, and it stays on your server in the root-only `.env` file:
+
+| Yours to supply | Where it comes from |
+|---|---|
+| Tailscale keys and tailnet name | Your own Tailscale account |
+| Approval PIN and VNC password | You choose them, typed at a hidden prompt on the server |
+| Signing secret, internal token, secret path, SSH key | Generated new on your server during setup |
+| Google accounts, saved logins, Claude login | Your own accounts; you sign in yourself |
+| Server names and addresses | Replace every `<placeholder>`, `tailXXXX` and example address such as `192.168.1.50` |
+
+Never reuse someone else's values, and never commit `.env`, keys, VNC password files or the connector address. If one ever leaks, make a new one straight away.

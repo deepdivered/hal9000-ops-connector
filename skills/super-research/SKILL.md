@@ -13,9 +13,9 @@ Turn the request into a single clear prompt with its constraints (dates, scope, 
 ## 2. Claude's own research (SearXNG)
 Search with SearXNG on hal9000, not the built-in web search. Use the hal9000_ops browse_text tool on:
 
-`http://192.168.1.111:8087/search?q=<url-encoded query>&format=json`
+`http://<your-server-ip>:8087/search?q=<url-encoded query>&format=json`
 
-From outside the home network (Tailscale), SearXNG is at `https://hal9000-admin.tailf9328.ts.net:8087/`.
+From outside the home network (Tailscale), SearXNG is at `https://<your-server>.<your-tailnet>.ts.net:8087/`.
 
 - Run 5 to 10 short, different queries. Use max_chars around 6000. At least one query must look for disagreement, using words like "myth", "vs", "overrated" or "debunked", so the results are not just the same popular pages repeating each other.
 - Every result has an `engines` list showing which engines returned it (for example Google CSE, DuckDuckGo, Bing, Yahoo, Yandex, Mwmbl, `google browser` and `brave browser`; the last two come from the search bridge described below, and SearXNG's own Google and Brave engines are switched off because Google blocks them and Brave hides its result links). Note results that only one or two engines returned; these are the "what differs" findings.

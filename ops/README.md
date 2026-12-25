@@ -58,7 +58,7 @@ Lets Claude look at a web page from hal9000, for example your test site on the h
 ## Saved logins for the browser
 
 Sites that need a password: Ed saves each one on the approvals phone page, under **Saved logins** (behind the PIN).
-He types a nickname (`voidspark`), the exact address (`http://192.168.1.111:8085`), a username (optional) and the password.
+He types a nickname (`voidspark`), the exact address (`http://192.168.1.50:8085`), a username (optional) and the password.
 Claude never sees or types any of it: it calls `browse_as_text`, `browse_as_screenshot` or `browse_as_report` with the nickname,
 and `browse_logins` to list the nicknames.
 

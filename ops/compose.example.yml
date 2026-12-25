@@ -53,6 +53,7 @@ services:
       BROWSER_BLOCK: ${BROWSER_BLOCK:?set BROWSER_BLOCK in .env}
       BROWSER_ALLOW_INTERNET: ${BROWSER_ALLOW_INTERNET:-1}
       BROWSER_OWN_HOSTS: ${BROWSER_OWN_HOSTS:-}
+      BROWSER_VIEW_URL: ${BROWSER_VIEW_URL:-}
       BROWSER_INTERNET_LOGINS: ${BROWSER_INTERNET_LOGINS:-}
       POOL_HOST_DIR: ${POOL_HOST_DIR}
       # OPS_NOTES_FILE: /notes/instructions.txt   # optional: replace the built-in instructions with your own text (mount it below)
