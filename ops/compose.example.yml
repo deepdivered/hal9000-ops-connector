@@ -104,18 +104,6 @@ services:
     network_mode: "service:chromium"
     depends_on: [chromium]
 
-  # Optional weekly Ahrefs reader (needs your own Ahrefs account signed in inside the browser). Build: see tools/ahrefs-reader/.
-  # ahrefs-reader:
-  #   image: ${SERVER_NAME}-ahrefs-reader:local
-  #   restart: unless-stopped
-  #   environment:
-  #     BROWSER_CDP: http://chromium:9223
-  #     AHREFS_SITES: example.com=1234567        # domain=Ahrefs project id, comma separated
-  #   volumes:
-  #     - /portainer/Files/AppData/Config/seo-youtube/out/scripts/ahrefs-web:/out
-  #   networks: [browse]
-  #   mem_limit: 128m
-
   approver:
     image: ${SERVER_NAME}-ops-approver:local
     build: ${REPO_DIR}/ops/approver

@@ -9,7 +9,7 @@ Everything below is written for **Claude (the installer)**. Do the work yourself
 ## What this installs
 - A custom connector for Claude (`<SERVER_NAME>-ops`) that can administer the server: look-only commands run at once, everything else waits for the owner's tap on a phone approval page.
 - The **HAL browser**: real Chrome on a virtual screen (VNC for the owner, DevTools port for Claude), with the owner's own saved logins. This is separate from the small look-only browser and is what the browser tools need.
-- Optional: Claude Code on the server for big jobs, the weekly Ahrefs reader, the owner's tool scripts (`tools/`) and Claude skills (`skills/`).
+- Optional: Claude Code on the server for big jobs, the owner's tool scripts (`tools/`) and Claude skills (`skills/`).
 
 ## Rules for the installer
 1. **Names are the owner's.** Ask for `SERVER_NAME` (lowercase, digits, dashes) and `OWNER_NAME` first. They appear in the connector name (`<SERVER_NAME>-ops`), the Tailscale machine names (`<SERVER_NAME>-ops`, `<SERVER_NAME>-approve`) and in tool descriptions. Never leave the original author's names (`hal9000`, `Ed`) in what you configure. The folder path `/portainer/Files/AppData/Config/hal9000-ops` is just a folder name the tools expect: keep it as is (no personal data in it).
@@ -26,7 +26,7 @@ Everything below is written for **Claude (the installer)**. Do the work yourself
 | 3 | **Two Tailscale auth keys** (Settings > Keys > Generate auth key, reusable, not ephemeral) | owner | One for `<SERVER_NAME>-ops`, one for `<SERVER_NAME>-approve`. They are typed at a hidden prompt on the server, never in chat. After the machines appear, in the admin console use "Disable key expiry" on both. |
 | 4 | **Claude account** with custom connectors (Pro, Max, Team or Enterprise; on Team/Enterprise an owner/admin must add it) | owner | Settings > Connectors > Add custom connector: name `<SERVER_NAME>-ops`, URL `https://<TS_DOMAIN>/<SECRET_PATH>/mcp` (the URL is secret: treat it like a password). The owner reads `SECRET_PATH` from the server's `.env` themselves (`sudo grep SECRET_PATH ...`), you do not print it. |
 | 5 | **Approval PIN** (6+ digits) | owner | Chosen at the hidden prompt. Open `https://<SERVER_NAME>-approve.<tailnet>.ts.net` on the phone (Tailscale app on) and add it to the home screen. |
-| 6 | **Browser sign-ins** (Google, Ahrefs, whatever the owner uses) | owner | Done by the owner over VNC (port 5900, address of the server) or via the approval page's *Saved logins*. Claude never types passwords. |
+| 6 | **Browser sign-ins** (Google, whatever the owner uses) | owner | Done by the owner over VNC (port 5900, address of the server) or via the approval page's *Saved logins*. Claude never types passwords. |
 | 7 | **VNC password** for the HAL browser | owner | Chosen by the owner; created with `x11vnc -storepasswd` (see `chromium/README.md`). |
 | 8 | Optional: **Claude Code login** on the server | owner | Only for `ask_claude_code` (big jobs): install Claude Code for a user `claude-code` (see the header of `ops/host/cc-job`), then `claude` and `/login`. |
 | 9 | Optional services the stack can drive | owner | Ahrefs, vidIQ/TubeBuddy, YouTube/Google, NewsDemon (Usenet), Premiumize: only if the owner wants those parts. Each needs their own account and keys; see the READMEs of `seo-youtube-stack` and `video-editor`. |
@@ -81,11 +81,10 @@ Wait 1-2 minutes. The owner opens the Tailscale admin console, confirms `<SERVER
 Table row 4. Then in a new chat the owner asks Claude: "run `ls /tmp` on the server". A look-only command runs at once; for anything else the phone shows Approve. Also test the browser: ask Claude to open https://example.com in the server browser and read it.
 
 ### 10. Optional extras
-- `tools/` holds the owner's helper scripts (harvest/OCR, kapowarr, homarr, tab janitor, chromium-lite, memlog, check). They were written for the original install: before using one, read it and replace hostnames, IPs and folder names. Copy only what the owner wants into `/portainer/Files/AppData/Config/hal9000-ops/tools/`.
+- `tools/` holds the owner's helper scripts (harvest/OCR, tab janitor, chromium-lite, memlog, check). They were written for the original install: before using one, read it and replace hostnames, IPs and folder names. Copy only what the owner wants into `/portainer/Files/AppData/Config/hal9000-ops/tools/`.
 - `skills/` are Claude skills describing the original owner's workflow. Their text mentions the original server (`hal9000`, `Ed`, a tailnet and LAN addresses). Adapt (replace names and addresses) before saving them as the owner's own skills.
 - `ops/profiles/ed-notes.txt` is the original owner's personal instruction text. Do **not** use it; the built-in generic instructions are used unless the owner sets `OPS_NOTES_FILE`.
 - `ask_claude_code` needs Claude Code installed under a user `claude-code`, `ops/host/cc-job` copied to `.../hal9000-ops/tools/claude-code/cc-job`, and the owner's own Claude login (row 8).
-- Weekly Ahrefs reader: `tools/ahrefs-reader/` (owner's Ahrefs account, signed in inside the HAL browser).
 
 ## If an earlier install used the old files
 Old versions pulled images from `ghcr.io/deepdivered/...` (not available) and named the Tailscale machines `hal9000-ops` / `hal9000-approve`. Stop that stack (`docker compose down` in its folder), remove the old machines in the Tailscale admin console, generate fresh auth keys, and follow the steps above. The old `.env` secrets can be kept only if the owner wants; otherwise delete it.

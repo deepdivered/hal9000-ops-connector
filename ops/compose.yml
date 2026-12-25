@@ -1,5 +1,5 @@
 # Live hal9000-ops stack, copied from the server on 2026-12-24.
-# Secrets, account names and site ids come from the stack's .env file (never committed).
+# Secrets and account names come from the stack's .env file (never committed).
 services:
   docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
@@ -93,20 +93,6 @@ services:
     command: ["tcp-listen:9223,fork,reuseaddr", "tcp:127.0.0.1:9222"]
     network_mode: "service:chromium"
     depends_on: [chromium]
-
-  # Weekly Ahrefs reader: once a week (random time Mon-Wed) copies Ed's Ahrefs overview pages from his server browser
-  # into seo-youtube/out/scripts/ahrefs-web for the Command Center. Look-only; reaches only the browser.
-  ahrefs-reader:
-    image: hal9000-ops-ahrefs-reader:v9
-    labels: ["com.centurylinklabs.watchtower.enable=false"]
-    restart: unless-stopped
-    environment:
-      BROWSER_CDP: http://chromium:9223
-      AHREFS_SITES: ${AHREFS_SITES:-}
-    volumes:
-      - /portainer/Files/AppData/Config/seo-youtube/out/scripts/ahrefs-web:/out
-    networks: [browse]
-    mem_limit: 128m
 
   approver:
     image: hal9000-ops-approver:logindot
