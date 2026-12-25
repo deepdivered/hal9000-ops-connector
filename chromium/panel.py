@@ -1,5 +1,5 @@
 import tkinter as tk, subprocess
-K=[[("Pg Up","Prior"),("Zoom +","ctrl+equal")],[("Pg Dn","Next"),("Zoom -","ctrl+minus")],[("Home","Home"),("Scroll +","shift+F8")],[("End","End"),("Scroll -","shift+F9")],[("Bksp","BackSpace"),("Enter","Return")],[("Back","alt+Left"),("Fwd","alt+Right")],[("Reload","ctrl+r")],[("Start page","alt+Home")],[("Full screen","F11")]]
+K=[[("Pg Up","Prior"),("Zoom +","ctrl+equal")],[("Pg Dn","Next"),("Zoom -","ctrl+minus")],[("Cache","ctrl+shift+Delete"),("Scroll +","shift+F8")],[("Scroll -","shift+F9"),("Fit","@fit")],[("Back","alt+Left"),("Fwd","alt+Right")],[("Tab","ctrl+t"),("Win","ctrl+n")],[("Hard R","ctrl+shift+r"),("Full screen","F11")]]
 r=tk.Tk(); r.configure(bg="#222"); r.title("spacer")
 try: r.attributes("-type","dock")
 except Exception: r.overrideredirect(True); r.attributes("-topmost",True)
@@ -14,6 +14,7 @@ def press(k,n):
     if k.startswith("@s:"):
         f=min(3,max(0.02,round(getf()*float(k[3:]),3))); open("/tmp/scrollf","w").write(str(f))
         bn[n].config(text="%d%%"%round(f*100)); r.after(1500,lambda:bn[n].config(text=n))
+    elif k=="@fit": fitall()
     else: subprocess.Popen(["xdotool","key","--clearmodifiers",k])
 def size():
     try: w,h=map(int,subprocess.check_output(["xdotool","getdisplaygeometry"]).split()); return w,h
@@ -48,6 +49,16 @@ def fit(i):
         w,h=size(); aw=w-200
         if int(g["X"])+int(g["WIDTH"])>aw+2 or int(g["WIDTH"])<aw-40:
             subprocess.run(["xdotool","windowmove",i,"0","0","windowsize",i,str(aw),str(h)])
+    except Exception: pass
+def fitall():
+    # Fit button: put every normal Chrome window at the left edge, full height, filling everything left of the bar
+    try:
+        w,h=size(); aw=w-200
+        out=subprocess.check_output(["xprop","-root","_NET_CLIENT_LIST"]).decode()
+        for i in out.split("#")[1].replace(","," ").split():
+            t=subprocess.check_output(["xprop","-id",i,"WM_CLASS","_NET_WM_STATE"]).decode()
+            if "hrom" in t and "_NET_WM_STATE_FULLSCREEN" not in t:
+                subprocess.run(["xdotool","windowmove",i,"0","0","windowsize",i,str(aw),str(h)])
     except Exception: pass
 def restore():
     fs=False

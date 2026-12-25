@@ -12,3 +12,6 @@ The ops connector drives it through the DevTools port (9222, relayed to 9223 by 
 - `panel.py` = the on-screen button panel; `scrolld.py` is only used by the older start script.
 - `slowscroll/` = the scroll-speed / grab-to-scroll extension. Run `build-slowscroll.sh` once to sign it with your OWN key and write the Chrome policy (the signing key stays on your server, never in git).
 - Create the VNC password file yourself: `x11vnc -storepasswd` inside the container, or write it with `docker run --rm -v <config>:/config <image> x11vnc -storepasswd <password> /config/.vnc-pass`. Never reuse another person's password.
+
+## TigerVNC variant (image `hal9000-chromium:tiger`, what the live stack uses)
+`tools/chromium-tigervnc/Dockerfile` adds TigerVNC on top of `hal9000-chromium:chrome`, and `tools/chromium-lite/start.sh` is mounted over `/start.sh` to use it (the screen then resizes to fit the viewer). It needs the same `/config/.vnc-pass` file. Never run it with `-SecurityTypes None`: anyone who can reach port 5900 would get the signed-in browser.

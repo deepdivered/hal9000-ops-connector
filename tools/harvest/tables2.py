@@ -21,6 +21,9 @@ SPILLFIX = False  # last-row spillover trimming switched off 2026-12-04: no text
 TOC = re.compile(r'\.{4,}')
 BAREP = re.compile(r'^\s*\d{1,3}\s*[.)]\s*$')
 HEAD = re.compile(r'^\s*\d?[dD]\d{1,4}\b')
+# a bullet glyph in front of a roll number (Motif engines and others print ' 1: text' with a Wingdings arrow): drop the bullet
+# so the row reads as '1: text'. Only real bullets (private-use font glyphs, bullet dots), never dashes or '*' (minus signs, notes). 2026-12-21
+BULLET = re.compile(r'^(\s*)[\ue000-\uf8ff\u2022\u2219\u25cf]\s*(?=\d)')
 
 
 def rng(lo, hi):
@@ -189,7 +192,7 @@ def book(folder):
     for raw in open(p, errors='replace'):
         m = PAGE.match(raw.strip())
         if m: pg = int(m.group(1))
-        lines.append((pg, raw.rstrip('\n').replace('\u00a0', ' ').replace('\u2010', '-')))
+        lines.append((pg, BULLET.sub(r'\1', raw.rstrip('\n').replace('\u00a0', ' ').replace('\u2010', '-'))))
     tabs = find_lists(lines) + find_paired(lines)
     tabs.sort(key=lambda t: t['page'])
     json.dump(tabs, open(os.path.join(folder, 'tables2.json'), 'w'), indent=1)

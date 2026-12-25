@@ -15,7 +15,7 @@ case "$1" in
       echo "QUEUED: a video/sound edit is running; harvest of extras/$T starts when it finishes (HV_NOWAIT=1 skips the wait)"; exit 0
     fi
     docker rm harvest-job >/dev/null 2>&1
-    docker run -d --name harvest-job --cpus "${HV_CPUS:-8}" --memory "${HV_MEM:-16g}" --memory-swap "${HV_MEM:-16g}" -e HARVEST_OUT=/out -e BOOKS_ROOT=/extras \
+    docker run -d --name harvest-job --user 1000:100 -e HOME=/tmp --cpus "${HV_CPUS:-8}" --memory "${HV_MEM:-16g}" --memory-swap "${HV_MEM:-16g}" -e HARVEST_OUT=/out -e BOOKS_ROOT=/extras \
       -v "/portainer/Files/AppData/Config/hal9000-ops/tools/harvest":/app:ro -v "$R/extras":/extras:ro -v "$R/extras/harvest":/out \
       --entrypoint bash harvest-ocr -c 'python /app/harvest_job.py "$@" > /out/_job.log 2>&1' job "$T" "$@" >/dev/null \
       && echo "STARTED harvest of extras/$T (text books first, OCR books last)"

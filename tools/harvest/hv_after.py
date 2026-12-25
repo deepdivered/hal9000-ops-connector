@@ -19,7 +19,7 @@ def log(s):
     with open(OUT + "/_job.log", "a") as f: f.write(s + "\n")
 def dock(img, entry, args, name, extra=()):
     while os.environ.get("HV_NOWAIT") is None and subprocess.run(["/portainer/Files/AppData/Config/hal9000-ops/tools/harvest/edits_busy.sh"]).returncode == 0: time.sleep(30)
-    cmd = ["docker", "run", "--rm", "--name", name, "--user", "1000:100", "--cpus", CPUS, "--memory", MEM, "--memory-swap", MEM, "-e", "PYTHONWARNINGS=ignore", "-e", "HOME=/tmp", *extra,
+    cmd = ["docker", "run", "--rm", "--name", name, "--user", "1000:100", "--cpus", CPUS, "--memory", MEM, "--memory-swap", MEM, "-e", "PYTHONWARNINGS=ignore", "-e", "HOME=/tmp", "-e", "HF_HUB_OFFLINE=1", "-v", T + "/ocr-bakeoff/models:/models", *extra,
            "--entrypoint", "python", "-v", EXT + ":/extras:ro", "-v", T + ":/t:ro", "-v", OUT + ":/out", img, entry, *args]
     return subprocess.run(cmd, capture_output=True, text=True)
 def alive():
@@ -29,12 +29,14 @@ def main():
     try: s = json.load(open(OUT + "/_job_status.json"))
     except Exception: return
     if s.get("state") != WANT: return   # job failed, was stopped, or ran with nodocling
-    base = {k: v for k, v in s.items() if k not in ("state", "updated")}
+    base = {k: v for k, v in s.items() if k not in ("state", "updated", "docling_applied", "left_for_claude_review", "master_index")}
     books = []
     for ln in open(OUT + "/_job_order.tsv").read().splitlines()[1:]:
         rel = ln.split("\t", 3)[-1].strip()
         if rel and os.path.exists(OUT + "/" + slug_of(rel) + "/tables4.json"): books.append((slug_of(rel), rel))
     with open(OUT + "/_after_books.txt", "w") as f: f.write("".join("%s=%s\n" % b for b in books))
+    for s_, _ in books:   # the scan container makes these as root; Docling and tables4 run as 1000:100
+        subprocess.run(["chown", "-R", "1000:100", OUT + "/" + s_])
     st(state="reading hard tables with Docling", **base); log("Docling step: %d books" % len(books))
     r = dock("harvest-ocr-docling", "/t/docling_pass.py", ["/out", "/extras", "--books-file", "/out/_after_books.txt"], "harvest-docling")
     log((r.stdout.strip()[-400:] + " " + r.stderr.strip()[-200:]).strip())

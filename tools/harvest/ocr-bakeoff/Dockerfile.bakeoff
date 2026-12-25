@@ -12,8 +12,9 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
     && pip install --no-cache-dir marker-pdf
 
 FROM base AS docling
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir docling
+# pinned 2026-12-21 to the versions the cascade was tested with (VERSIONS-docling.txt, Dec 12)
+RUN pip install --no-cache-dir torch==2.15.0 torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir docling==2.158.0
 
 # Added 2026-12-11 (OCR plan Step A): PaddleOCR PP-StructureV3 and MinerU, CPU only, pinned.
 FROM base AS paddle

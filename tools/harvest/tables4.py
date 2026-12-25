@@ -257,6 +257,15 @@ def book(base, root, slug, rel):
                     w.writerow([r['lo'] if r['lo'] == r['hi'] else '%s-%s' % (r['lo'], r['hi'])] + (r.get('cells') or [r['text']]))
             iw.writerow([name, t['num'], t['title'], t['page'], t.get('die') or '', len(t['rows']), t['status'], t['profile'], t['score'], t.get('cells_sure', ''), ','.join(t.get('flags', []))])
     json.dump(out, open(os.path.join(base, slug, 'tables4.json'), 'w'), indent=1)
+    # keyed entries (hexcrawl gazetteers: '0612' + description): keyed.json and keyed/<Book Name> Keyed Entries.csv, 2026-12-21
+    keyed_byp = {}
+    try:
+        import keyed
+        ke = keyed.run(base, slug, bname)
+        if ke:
+            cnt['keyed'] = len(ke)
+            for e in ke: keyed_byp.setdefault(e['page'], []).append(e)
+    except Exception as e: print('keyed failed', slug, e)
     # pages-marked.txt: the book text with a pointer line at the end of each page that holds a table (pages.txt itself is left alone)
     try:
         pt = open(os.path.join(base, slug, 'pages.txt'), errors='replace').read()
@@ -268,6 +277,8 @@ def book(base, root, slug, rel):
             if pend is not None: res.append(pend)
             res.append(parts[i] + parts[i + 2])
             pend = ''.join('[TABLE %d: %s, page %d, see %s]\n' % (t['num'], t['title'][:60], t['page'], t['file']) for t in byp.get(int(parts[i + 1]), []))
+            ke = keyed_byp.get(int(parts[i + 1]))
+            if ke: pend += '[KEYED ENTRIES %s, page %d, see %s]\n' % (', '.join(e['key'] for e in ke), int(parts[i + 1]), ke[0]['file'])
         if pend: res.append(pend)
         open(os.path.join(base, slug, 'pages-marked.txt'), 'w').write(''.join(res))
     except Exception as e: print('marked failed', slug, e)

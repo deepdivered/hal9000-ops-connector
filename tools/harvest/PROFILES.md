@@ -18,3 +18,4 @@ Run any of them with: sudo sh hv-run.sh [-w] [-o OUTDIR] <name>.py args
 - books-find-monster-entries  (file: monsters.py)  Pulls monster stat blocks
 - books-search-master-index  (file: hv_search.py)  Searches the combined index
 - harvest-run-one-book  (file: harvest_job.py)  Job runner for one book
+- keyed-entries  (file: keyed.py)  Pulls hexcrawl gazetteer entries (key line 0612 + description) into keyed/<Book> Keyed Entries.csv; called by tables4.py
