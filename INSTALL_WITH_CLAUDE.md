@@ -87,12 +87,8 @@ Table row 4. Then in a new chat the owner asks Claude: "run `ls /tmp` on the ser
 - `ops/profiles/example-notes.txt` is an example of personal instructions for Claude. It is optional: the built-in instructions are used unless the owner writes their own file and sets `OPS_NOTES_FILE`.
 - `ask_claude_code` needs Claude Code installed under a user `claude-code`, `ops/host/cc-job` copied to `.../hal9000-ops/tools/claude-code/cc-job`, and the owner's own Claude login (row 8).
 
-## Adding the file reader to an existing install
-For a stack installed before `pdf-pages/` existed. Back up the live `compose.yml` first.
-1. Update the repo (`git pull` in `REPO_DIR`).
-2. Copy from `ops/compose.example.yml` into the live `compose.yml`: the `x-reader-roots` line, the `pdf-pages` service, the `reader` network, and for `ops-connector` the two `READER_` lines and `reader` in its `networks`.
-3. Optional, in `.env` as root: `READER_LIBRARY=/full/path/to/your/books`. Without it, `.../hal9000-ops/library` is used (create that folder).
-4. `sudo docker compose build ops-connector pdf-pages && sudo docker compose up -d`. This restarts the connector, so Claude loses it for a moment; start a new chat to see the new tools.
+## Updating later
+See [`UPDATE_WITH_CLAUDE.md`](UPDATE_WITH_CLAUDE.md). It also adds the file reader to an install made before the reader existed.
 
 ## If an earlier install used the old files
 Old versions pulled images from `ghcr.io/deepdivered/...` (not available) and named the Tailscale machines `hal9000-ops` / `hal9000-approve`. Stop that stack (`docker compose down` in its folder), remove the old machines in the Tailscale admin console, generate fresh auth keys, and follow the steps above. The old `.env` secrets can be kept only if the owner wants; otherwise delete it.
