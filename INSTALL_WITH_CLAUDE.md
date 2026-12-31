@@ -8,7 +8,8 @@ Everything below is written for **Claude (the installer)**. Do the work yourself
 
 ## What this installs
 - A custom connector for Claude (`<SERVER_NAME>-ops`) that can administer the server: look-only commands run at once, everything else waits for the owner's tap on a phone approval page.
-- The **HAL browser**: real Chrome on a virtual screen (VNC for the owner, DevTools port for Claude), with the owner's own saved logins. This is separate from the small look-only browser and is what the browser tools need.
+- The **HAL browser**: real Chrome on a virtual screen (VNC for the owner, DevTools port for Claude), with the owner's own saved logins. Claude uses it for visual work and when a real person is needed, such as a human check.
+- The **headless browser**: a small Chrome with no screen and no sign-ins. Claude uses it first for reading, clicking and typing, because it is much cheaper. It is downloaded (about 2.6 GB) the first time the stack starts.
 - The **file reader** (`pdf-pages`): lets Claude find, search and read PDFs, Office files, EPUB, text and archives in folders the owner chooses. Look-only, no internet, no tap needed.
 - Optional: Claude Code on the server for big jobs, the owner's tool scripts (`tools/`) and Claude skills (`skills/`).
 

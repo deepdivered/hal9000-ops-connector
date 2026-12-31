@@ -36,6 +36,11 @@ except urllib.error.HTTPError:
     pass
 if os.environ.get("READER_URL"):
     u.urlopen(os.environ["READER_URL"].rstrip("/") + "/health", timeout=4)
+if os.environ.get("HEADLESS_CDP"):
+    import socket
+    from urllib.parse import urlsplit
+    h = urlsplit(os.environ["HEADLESS_CDP"])   # Chrome only answers to an IP address
+    u.urlopen(f"http://{socket.gethostbyname(h.hostname)}:{h.port}/json/version", timeout=4)
 PY
     # still up a little later, so not in a crash loop
     [ -n "${SETTLED:-}" ] && return 0
@@ -153,6 +158,16 @@ main() {
     stop "the build failed. The running version was not touched."
   fi
 
+  # download new parts now, so a slow or failed download does not touch what is running
+  for want in $(dc -f compose.next.yml config --images | sort -u); do
+    docker image inspect "$want" >/dev/null 2>&1 && continue
+    echo "Downloading $want ..."
+    docker pull -q "$want" >/dev/null && continue
+    for img in $LOCAL_IMAGES; do docker tag "${img%:*}:previous" "$img" 2>/dev/null; done
+    [ -n "$OLD" ] && repo reset -q --keep "$OLD"
+    stop "a download failed. The running version was not touched."
+  done
+
   local added; added="$(comm -13 <(dc config --services | sort) <(dc -f compose.next.yml config --services | sort) | xargs)"
   [ -z "$added" ] || echo "New parts: $added"
   echo "Starting the new version..."
@@ -162,6 +177,9 @@ main() {
   # the browser's scripts come straight from the repo, so it needs a restart to use new ones; its helper shares its network
   if [ "$chromium_before" != "$(container chromium)" ] || [ -z "$OLD" ] || [ -n "$(repo diff --name-only "$OLD" HEAD -- chromium)" ]; then
     dc up -d --no-build --force-recreate chromium chromium-cdp || put_back
+  fi
+  if [ -n "$OLD" ] && [ -n "$(container headless)" ] && [ -n "$(repo diff --name-only "$OLD" HEAD -- headless)" ]; then
+    dc up -d --no-build --force-recreate headless || put_back
   fi
   SETTLED=""
   healthy || put_back

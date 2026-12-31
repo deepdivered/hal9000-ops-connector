@@ -42,17 +42,18 @@ Phone notifications: the approval page can show a silent "a command is waiting" 
 
 # Look-only browser (`browse_screenshot`, `browse_text`, `browse_report`)
 
-Lets Claude look at a web page from hal9000, for example your test site on the home network. Code: `browser.py`; container: `browser` in `compose.approval.yml`; tests: `python test_browser.py` (address rules, no Chrome needed).
+Lets Claude look at a web page from hal9000, for example your test site on the home network. Code: `browser.py`; containers in `compose.example.yml`: `headless` (tried first) and `chromium` (the visible one, used when a site turns headless away or when asked); `compose.approval.yml` has a single `browser` instead; tests: `python test_browser.py` (address rules, no Chrome needed).
 
+- **Cheapest first.** `headless_read` returns only the parts of a page that match a CSS selector. Every result has a `browser` field saying which browser was used. `tab_open` is headless too, unless `visible=true`.
 - **Look only.** No clicking, typing, downloads or saved logins. Every look uses a fresh private browser context that is discarded. One page at a time, 30 second limit, text capped at 20,000 characters.
 - **Nothing reaches in.** Chrome's debugging port (9222) is on an internal Docker network shared only with the connector. No port is published.
-- **Refused addresses** (checked for the page and for every request it makes, including redirects): this machine itself (127.x, ::1), link-local (169.254.x), Docker's bridge range (172.16.0.0/12), ports 22, 2375, 2376 and 9222, and whatever you list in `BROWSER_BLOCK` (hal9000's own address and port for OMV and Portainer, your router). The stack will not start unless `BROWSER_BLOCK` is set.
+- **Refused addresses** (checked for the page and for every request it makes, including redirects): this machine itself (127.x, ::1), link-local (169.254.x), Docker's bridge range (172.16.0.0/12), ports 22, 2375, 2376, 9222 and 9223, and whatever you list in `BROWSER_BLOCK` (hal9000's own address and port for OMV and Portainer, your router). The stack will not start unless `BROWSER_BLOCK` is set.
 - **Internet is open** by default (`BROWSER_ALLOW_INTERNET=1`; set `0` for home network only).
 - Page text and console output are returned marked as untrusted.
 
 ## Known limits (not fixed here)
 - The block list works on the address a name resolves to when checked. A hostile page that changes its DNS answer between the check and Chrome's own lookup could slip past. For a look-only tool on your own network this is a small risk; a firewall rule on the host would close it.
-- Chrome runs with `--no-sandbox` (usual in containers) as a non-root user with no capabilities, a read-only disk, 1 GB memory and a process limit. A browser exploit would still land inside that container, which has a route to your home network.
+- The `headless` container keeps Chrome's own sandbox on (that is what `headless/seccomp.json` allows) and has its own network, so it cannot reach the visible browser's debugging port. In `compose.approval.yml`, Chrome runs with `--no-sandbox` (usual in containers) as a non-root user with no capabilities, a read-only disk, 1 GB memory and a process limit. A browser exploit would still land inside that container, which has a route to your home network.
 - Not tested on real Docker: the `chromedp/headless-shell` image's start-up flags (`command:` in the compose file) and the read-only filesystem with a non-root user. Tested here against a stand-in headless Chromium and a local test page: screenshot, text and report all work, and loopback, Docker API, SSH, blocked ports and `file://` are refused.
 
 ## Saved logins for the browser

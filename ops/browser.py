@@ -1,5 +1,9 @@
 """Look-only browser tools: open a page in headless Chrome and report what is there.
 
+There can be two browsers. HEADLESS_CDP is a small headless one with no screen, no saved profile and no sign-ins; plain
+looks (no saved login) try it first because it is cheap. BROWSER_CDP is the server browser; it is used for saved
+logins, for tabs, when asked (signed_in), and when a site turns the headless one away or it is not running.
+
 The browser is a separate container (`browser`) that only this connector can reach.
 Nothing here clicks, downloads files or keeps a login: every look uses a
 fresh private browser context that is thrown away afterwards.
@@ -12,6 +16,7 @@ except page loads (GET/HEAD). The password is blanked out of everything handed b
 
 Settings (environment variables):
   BROWSER_CDP     Chrome's debugging address, default http://browser:9222
+  HEADLESS_CDP    debugging address of the headless browser, e.g. http://headless:9223. Empty = only BROWSER_CDP is used
   BROWSER_BLOCK   extra addresses to refuse, comma separated. Entries are an IP ("192.168.1.1"),
                   an IP and port ("192.168.1.10:80"), a network ("10.0.0.0/8") or ":port".
                   Set it to hal9000's own address and your router so a page under test cannot
@@ -31,6 +36,7 @@ import httpx
 import websockets
 
 CDP = os.environ.get("BROWSER_CDP", "http://browser:9222")
+HEADLESS = os.environ.get("HEADLESS_CDP", "").strip()
 ALLOW_INTERNET = os.environ.get("BROWSER_ALLOW_INTERNET", "1") == "1"
 TIME_LIMIT = 30
 MAX_TEXT = 20000
@@ -40,12 +46,15 @@ MAX_EVENTS = 60
 # the Docker API and SSH ports, and the browser's own debugging port.
 ALWAYS_BLOCK_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10", "0.0.0.0/8", "172.16.0.0/12")]
-ALWAYS_BLOCK_PORTS = {22, 2375, 2376, 9222}
+ALWAYS_BLOCK_PORTS = {22, 2375, 2376, 9222, 9223}
 
 APPROVER = os.environ.get("APPROVER_URL", "").rstrip("/")
 INTERNAL_TOKEN = os.environ.get("INTERNAL_TOKEN", "")
 
 _lock = asyncio.Semaphore(1)  # one page at a time
+_headless_lock = asyncio.Semaphore(2)
+HEADLESS_LIMIT = 30           # seconds for one headless look, then the server browser gets its turn
+HEADLESS_LOAD = 12            # seconds to wait for a page's load event in the headless browser
 
 # Tabs this connector opened, kept in a file so they can still be closed after a restart or a dropped link.
 # Only tabs on this list are ever closed by the sweep; tabs Ed opens himself are never touched.
@@ -231,9 +240,9 @@ async def get_login(nick: str) -> dict:
     return {"origin": origin, "user": v.get("user") or "", "password": v.get("password") or "", "google": (v.get("google") or "").lower()}
 
 
-async def _ws_url() -> str:
+async def _ws_url(cdp: str = "") -> str:
     """Chrome refuses a debugging request whose Host is a name, so connect by IP."""
-    base = urlsplit(CDP)
+    base = urlsplit(cdp or CDP)
     ip = socket.gethostbyname(base.hostname)
     async with httpx.AsyncClient(timeout=10) as c:
         info = (await c.get(f"http://{ip}:{base.port or 9222}/json/version")).json()
@@ -278,6 +287,9 @@ class _Session:
         p = msg["params"]
         try:
             check_url(p["request"]["url"])
+            if p.get("resourceType") in getattr(self, "skip_types", ()):   # text looks need no pictures, fonts or video
+                await self.send("Fetch.failRequest", {"requestId": p["requestId"], "errorReason": "BlockedByClient"}, session=msg.get("sessionId"))
+                return
             if p["request"].get("method", "GET") not in ("GET", "HEAD", "OPTIONS") and self.origin and not getattr(self, "interactive", False):
                 # signed-in browsing is look-only: only the sign-in itself may send data, and only to the saved address
                 gok = getattr(self, "google_phase", False) and _origin_of(p["request"]["url"]) in (self.origin, "https://accounts.google.com")
@@ -357,10 +369,80 @@ async def look(url: str, wait: float = 2.0, width: int = 1280, height: int = 800
         raise
 
 
-async def _goto(s: _Session, sid: str, url: str) -> None:
+# A new window opened by a page could not be seen or guarded in the headless browser, so links meant for one open in the same tab.
+_SAME_TAB = """(() => {
+  document.addEventListener('click', e => { const a = e.target && e.target.closest && e.target.closest('a[target],area[target]'); if (a) a.removeAttribute('target'); }, true);
+  document.addEventListener('submit', e => { if (e.target && e.target.removeAttribute) e.target.removeAttribute('target'); }, true);
+  window.open = u => { if (u) location.href = u; return null; };
+})()"""
+
+
+async def look_headless(url: str, wait: float = 2.0, width: int = 1280, height: int = 800, text_only: bool = False, login: dict | None = None):
+    """Like `look`, in the headless browser: a private context that Chrome throws away when the link closes."""
+    check_url(url)
+    ws = await websockets.connect(await _ws_url(HEADLESS), max_size=32 * 1024 * 1024, open_timeout=5)
+    s = _Session(ws)
+    s.headless = True
+    if text_only:
+        s.skip_types = ("Image", "Media", "Font")
+    try:
+        ctx = (await s.send("Target.createBrowserContext", {"disposeOnDetach": True}))["browserContextId"]
+        s.target = (await s.send("Target.createTarget", {"url": "about:blank", "browserContextId": ctx}))["targetId"]
+        sid = (await s.send("Target.attachToTarget", {"targetId": s.target, "flatten": True}))["sessionId"]
+        for m, p in (("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("Network.enable", {}),
+                     ("Fetch.enable", {"patterns": [{"urlPattern": "*"}], "handleAuthRequests": True}),
+                     ("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})):
+            await s.send(m, p, sid)
+        await s.send("Page.addScriptToEvaluateOnNewDocument", {"source": _SAME_TAB}, sid)
+        if login:
+            s.origin, s.cred = login["origin"], (login["user"], login["password"])
+            s.login_status = "basic-auth pop-up answered if one appeared"
+        await _goto(s, sid, url, HEADLESS_LOAD)
+        if login:
+            await _sign_in(s, sid, login, url)
+            await _basic_fallback(s, sid, url)
+        await asyncio.sleep(max(0.0, min(wait, 10.0)))
+        return s, sid, ctx
+    except BaseException:
+        await close_headless(s)
+        raise
+
+
+async def close_headless(s: _Session) -> None:
+    s.reader.cancel()
+    try:
+        await s.ws.close()        # the private context goes with the link
+    except Exception:
+        pass
+
+
+_TURNED_AWAY = ("just a moment", "attention required", "verify you are human", "verifying you are human", "are you a robot",
+                "access denied", "checking your browser", "enable javascript and cookies to continue", "unusual traffic", "pardon our interruption")
+
+
+async def _turned_away(s: _Session, sid: str) -> str:
+    """Why the headless browser did not get the real page, or an empty string when it did."""
+    status = None
+    for e in s.events:
+        p = e.get("params", {})
+        if e.get("method") == "Network.responseReceived" and p.get("type") == "Document" and p.get("frameId") == s.target:
+            status = p["response"]["status"]
+    if status in (403, 429, 503):
+        return f"the site answered {status}"
+    seen = (await s.send("Runtime.evaluate", {"returnByValue": True, "expression":
+            "[document.title, document.body ? document.body.innerText.slice(0, 1500) : '', location.href]"}, sid))["result"].get("value") or ["", "", ""]
+    if str(seen[2]).startswith("chrome-error:"):
+        return "the page did not load"
+    text = f"{seen[0]} {seen[1]}".lower()
+    if len(text) < 1200 and any(k in text for k in _TURNED_AWAY):
+        return "the site asked for a human check"
+    return ""
+
+
+async def _goto(s: _Session, sid: str, url: str, limit: float = TIME_LIMIT) -> None:
     s.events[:] = [e for e in s.events if e.get("method") != "Page.loadEventFired"]
     await s.send("Page.navigate", {"url": url}, sid)
-    for _ in range(int(TIME_LIMIT * 5)):
+    for _ in range(int(limit * 5)):
         await asyncio.sleep(0.2)
         if any(e.get("method") == "Page.loadEventFired" for e in s.events):
             return
@@ -574,6 +656,8 @@ async def _basic_fallback(s: _Session, sid: str, url: str) -> None:
 
 
 async def close(s: _Session, ctx) -> None:
+    if getattr(s, "headless", False):
+        return await close_headless(s)
     tid = getattr(s, "target", None)
     closed = False
     try:
@@ -594,8 +678,43 @@ async def close(s: _Session, ctx) -> None:
         pass
 
 
+async def _run_headless(url: str, what: str, login, kw: dict):
+    """(result, "") from the headless browser, or (None, why it could not do this one)."""
+    try:
+        async with _headless_lock, asyncio.timeout(HEADLESS_LIMIT + (20 if login else 0)):
+            s, sid, _ = await look_headless(url, kw.get("wait", 2.0), kw.get("width", 1280), kw.get("height", 800), what in ("text", "pick"), login)
+            try:
+                why = await _turned_away(s, sid)
+                if why:
+                    return None, why
+                return _redact(await _collect(s, sid, what, kw), login), ""
+            finally:
+                await close_headless(s)
+    except TimeoutError:
+        return None, "the page took too long"
+    except (OSError, KeyError, ValueError, websockets.WebSocketException, httpx.HTTPError) as e:
+        return None, f"the headless browser is not answering ({type(e).__name__})"
+
+
 async def run(url: str, what: str, **kw):
     login = kw.pop("login", None)
+    signed_in = kw.pop("signed_in", False)
+    fallback = kw.pop("fallback", True)
+    if HEADLESS and not signed_in and not (login and login.get("google")):
+        check_url(url)
+        res, why = await _run_headless(url, what, login, kw)
+        if res:
+            res[0]["browser"] = "headless"
+            return res
+        if not fallback:
+            raise BrowseError(f"the headless browser could not do this one: {why}")
+        res = await _run_server(url, what, login, kw)
+        res[0]["browser"] = f"visible server browser (headless could not do this one: {why})"
+        return res
+    return await _run_server(url, what, login, kw)
+
+
+async def _run_server(url: str, what: str, login, kw: dict):
     async with _lock:
         try:
             async with asyncio.timeout(TIME_LIMIT + 15):
@@ -638,6 +757,30 @@ def _summary(s: _Session) -> dict:
     return {"http_status": status, "console": console[:MAX_EVENTS], "failed_requests": failed[:MAX_EVENTS], "blocked_requests": blocked[:MAX_EVENTS]}
 
 
+_PICK = r"""((sel, attr, links, max, chars) => {
+  const clean = t => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  let els; try { els = [...document.querySelectorAll(sel || (links ? 'a[href]' : 'body'))]; } catch (e) { return {bad: String(e.message)}; }
+  const total = els.length;
+  const out = els.slice(0, max).map(e => {
+    if (/^(password)$/i.test(e.type || '')) return '[hidden]';
+    if (attr) return e.hasAttribute(attr) ? clean(e.getAttribute(attr)) : null;
+    if (links) { const a = e.closest('a[href]') || e.querySelector('a[href]'); return {text: clean(e.innerText), href: a ? a.href : null}; }
+    return sel ? clean(e.innerText || e.textContent) : String(e.innerText || '').slice(0, chars); });
+  return {total, items: out};
+})"""
+
+
+async def _wait_for(s: _Session, sid: str, sel: str, seconds: float = 10.0) -> bool:
+    for _ in range(int(seconds * 4)):
+        r = await s.send("Runtime.evaluate", {"returnByValue": True, "expression": f"!!document.querySelector({json.dumps(sel)})"}, sid)
+        if "exceptionDetails" in r:
+            raise BrowseError(f"{sel!r} is not a valid CSS selector")
+        if r["result"].get("value"):
+            return True
+        await asyncio.sleep(0.25)
+    return False
+
+
 async def _collect(s: _Session, sid: str, what: str, kw: dict):
     title = (await s.send("Runtime.evaluate", {"expression": "document.title", "returnByValue": True}, sid))["result"].get("value")
     final = (await s.send("Runtime.evaluate", {"expression": "location.href", "returnByValue": True}, sid))["result"].get("value")
@@ -651,6 +794,21 @@ async def _collect(s: _Session, sid: str, what: str, kw: dict):
     if what == "screenshot":
         shot = await s.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": bool(kw.get("full_page"))}, sid)
         return base, base64.b64decode(shot["data"])
+    if what == "pick":
+        found = await _wait_for(s, sid, kw["wait_for"]) if kw.get("wait_for") else None
+        args = json.dumps([kw.get("selector") or "", kw.get("attribute") or "", bool(kw.get("links")), max(1, min(int(kw.get("max_items", 30)), 200)),
+                           max(500, min(int(kw.get("max_chars", 4000)), MAX_TEXT)) * 3 // 4])
+        r = (await s.send("Runtime.evaluate", {"expression": f"{_PICK}(...{args})", "returnByValue": True}, sid))["result"].get("value") or {}
+        if r.get("bad"):
+            raise BrowseError(f"not a valid CSS selector: {r['bad'][:200]}")
+        items, left = [], max(500, min(int(kw.get("max_chars", 4000)), MAX_TEXT))
+        for i in r.get("items", []):
+            left -= len(json.dumps(i, ensure_ascii=False))
+            if left < 0:
+                break
+            items.append(i)
+        res = {"matches": r.get("total", 0), "returned": len(items), "items": items}
+        return base | ({"wait_for_found": found} if found is not None else {}) | res, None
     if what == "text":
         text = (await s.send("Runtime.evaluate", {"expression": "document.body ? document.body.innerText : ''", "returnByValue": True}, sid))["result"].get("value") or ""
         limit = max(500, min(int(kw.get("max_chars", MAX_TEXT)), MAX_TEXT))

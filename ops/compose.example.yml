@@ -55,6 +55,7 @@ services:
       SSH_PRIVATE_KEY_B64: ${SSH_PRIVATE_KEY_B64}
       SSH_KNOWN_HOSTS: ${SSH_KNOWN_HOSTS}
       BROWSER_CDP: http://chromium:9223
+      HEADLESS_CDP: http://headless:9223   # the headless browser below, tried first; remove this line to use only chromium
       BROWSER_BLOCK: ${BROWSER_BLOCK:?set BROWSER_BLOCK in .env}
       BROWSER_ALLOW_INTERNET: ${BROWSER_ALLOW_INTERNET:-1}
       BROWSER_OWN_HOSTS: ${BROWSER_OWN_HOSTS:-}
@@ -70,8 +71,8 @@ services:
       - /portainer/Files/AppData/Config/hal9000-ops/tmp:/browser-files/downloads
       - ${POOL_HOST_DIR}:/pool-downloads
       # - /portainer/Files/AppData/Config/hal9000-ops/notes:/notes:ro
-    depends_on: [docker-proxy, approver, chromium-cdp]
-    networks: [front, back, approve, browse, reader]
+    depends_on: [docker-proxy, approver, chromium-cdp, headless]
+    networks: [front, back, approve, browse, reader, headless]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -112,6 +113,33 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
+
+  # Headless browser (Playwright's Chrome): no screen, no saved profile, no sign-ins and none of your files. The connector tries it
+  # first for every web page. The HAL browser below is for visual work and for when a person is needed.
+  headless:
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    init: true
+    user: pwuser
+    command: ["node", "/start.js"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - ${REPO_DIR}/headless/start.js:/start.js:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9222/json/version').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 1000
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp:${REPO_DIR}/headless/seccomp.json"]
+    networks: [headless]
 
   # The HAL browser: real Chrome on a virtual screen, VNC on 5900 (only on your LAN/tailnet), driven by the connector over 9223.
   # Build: docker compose build chromium   (see chromium/README.md for the VNC password file and the scroll extension)
@@ -222,4 +250,7 @@ networks:
     internal: true    # connector <-> browser debugging port only
   reader:
     internal: true    # connector <-> file reader only
+  headless:           # connector <-> headless browser, and that browser's way out. A small fixed range, so it never runs into Docker's limit
+    ipam:
+      config: [{subnet: "${HEADLESS_SUBNET:-10.231.80.0/29}"}]
   browse-out: {}      # the browser's way out to the home network and internet

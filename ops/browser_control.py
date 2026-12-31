@@ -165,7 +165,17 @@ async def _view(tab: Tab, settle: float = 1.0, full_page: bool = False, shot_wan
     if tab.login:
         info["signed_in_as_saved_login"] = tab.nick
         info["login"] = getattr(tab.s, "login_status", "")
-    g = _google_step(href, text)
+    info["browser"] = getattr(tab, "browser", "visible server browser")
+    if getattr(tab.s, "headless", False):
+        low = text[:4000].lower()
+        if (urlsplit(href).hostname or "").lower() == "accounts.google.com" or await _ev(tab, "!!document.querySelector('input[type=password]')") \
+                or any(k in low for k in ("sign in with google", "continue with google", "verification code", "verify you are human")):
+            info["sign_in"] = ("this page shows a sign-in. Check browse_logins and reopen with site=<nickname> if Ed saved one in the approvals app. "
+                               "If the visible server browser is already signed in there, or a real person is needed (the site detects a script, a human check fails, "
+                               "or it wants a code or phone tap), reopen the page with visible=true and send Ed the VNC link.")
+        g = ""
+    else:
+        g = _google_step(href, text)
     if g:
         info["google_sign_in"] = g
     return _redact(tab, info), (base64.b64decode(shot["data"]) if shot else None)
@@ -379,7 +389,9 @@ def _upload_path(name) -> str:
 
 
 async def _enable_downloads(tab) -> None:
-    if _files_on():
+    if getattr(tab.s, "headless", False):
+        await tab.s.send("Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": tab.ctx, "eventsEnabled": True})
+    elif _files_on():
         await tab.s.send("Browser.setDownloadBehavior", {"behavior": "allowAndName", "browserContextId": tab.ctx,
                                                          "downloadPath": INCOMING, "eventsEnabled": True})
 
@@ -413,6 +425,8 @@ async def _finalize(tab) -> list:
                 os.remove(src)
             except OSError:
                 pass
+        if getattr(tab.s, "headless", False):
+            d["note"] = "the headless browser saves no files: open the page with tab_open visible=true and download it there"
         row = {"file": d.get("name", ""), "state": st}
         if d.get("saved_as"):
             row["saved_as"] = f"downloads/{d['saved_as']}"
@@ -497,7 +511,32 @@ async def _finish(rid: str):
 
 # ---------- actions ----------
 
-async def open_tab(url: str = "", site: str = "", path: str = "/", width: int = 1280, height: int = 800, wait: float = 2.0):
+async def _open(url, wait, width, height, login, visible):
+    """(session, page session, context, note): the headless browser unless the visible one was asked for or is needed."""
+    size = (max(320, min(width, 1920)), max(320, min(height, 1600)))
+    why = ""
+    if browser.HEADLESS and not visible and not (login and login.get("google")):
+        try:
+            async with asyncio.timeout(browser.HEADLESS_LIMIT + (20 if login else 0)):
+                s, sid, ctx = await browser.look_headless(url, wait, *size, False, login)
+                try:
+                    why = await browser._turned_away(s, sid)
+                except BaseException:
+                    await browser.close(s, ctx)
+                    raise
+            if not why:
+                return s, sid, ctx, "headless"
+            await browser.close(s, ctx)
+        except TimeoutError:
+            why = "the page took too long"
+        except (OSError, KeyError, ValueError, browser.websockets.WebSocketException, browser.httpx.HTTPError) as e:
+            why = f"the headless browser is not answering ({type(e).__name__})"
+    async with asyncio.timeout(browser.TIME_LIMIT + (60 if login and login.get("google") else 15)):
+        s, sid, ctx = await browser.look(url, wait, *size, login)
+    return s, sid, ctx, "visible server browser" + (f" (headless could not do this one: {why})" if why else "")
+
+
+async def open_tab(url: str = "", site: str = "", path: str = "/", width: int = 1280, height: int = 800, wait: float = 2.0, visible: bool = False):
     _start_reaper()
     for t in list(_tabs.values()):
         if time.time() - t.used > IDLE_SECONDS or t.s.reader.done():
@@ -514,8 +553,7 @@ async def open_tab(url: str = "", site: str = "", path: str = "/", width: int = 
     if not url:
         raise BrowseError("give a url, or the nickname of a saved login as site")
     try:
-        async with asyncio.timeout(browser.TIME_LIMIT + (60 if login and login.get("google") else 15)):
-            s, sid, ctx = await browser.look(url, wait, max(320, min(width, 1920)), max(320, min(height, 1600)), login)
+        s, sid, ctx, which = await _open(url, wait, width, height, login, visible)
     except TimeoutError:
         raise BrowseError("the page took too long")
     except (OSError, browser.websockets.WebSocketException, browser.httpx.HTTPError) as e:
@@ -523,6 +561,7 @@ async def open_tab(url: str = "", site: str = "", path: str = "/", width: int = 
     s.interactive = True  # signed-in tabs may send data from here on (own sites only reach this point with a login)
     tid = secrets.token_hex(3)
     tab = Tab(tid, s, sid, ctx, login, nick)
+    tab.browser = which
     _tabs[tid] = tab
     try:
         await _enable_downloads(tab)
@@ -544,6 +583,7 @@ async def _all_pages() -> list:
 async def list_tabs():
     now = time.time()
     mine = [{"tab": t.id, "attached_window": bool(getattr(t, "adopted", None)), "signed_in_as_saved_login": t.nick or None,
+             "browser": getattr(t, "browser", "visible server browser"),
              "idle_seconds": int(now - t.used), "closes_after_idle_seconds": IDLE_SECONDS} for t in _tabs.values()]
     held = {getattr(t, "adopted", None) for t in _tabs.values()} | {getattr(t.s, "target", None) for t in _tabs.values()}
     other = []
@@ -798,6 +838,8 @@ async def upload(tid, selector, files, reason=""):
     names = ", ".join(f"{os.path.relpath(q, FILES_ROOT)} ({_human(os.path.getsize(q))})" for q in paths)
 
     async def body(tab):
+        if getattr(tab.s, "headless", False):
+            raise BrowseError("the headless browser cannot reach server files: open the page with tab_open visible=true to upload")
         _, kind = await _file_box(tab, selector)
         if kind == 1 and len(paths) > 1:
             raise BrowseError("that file box takes one file only")
@@ -855,7 +897,9 @@ def list_files():
 # ---------- MCP tools ----------
 
 TAB_NOTE = (
-    " Tabs stay open between calls (at most 8; each closes after 10 minutes unused). tab_list also shows every other window in the server browser (pop-ups such as Sign in with Google, and tabs Ed opened); tab_attach takes one over, and tab_close lets go of an attached window (close_window=true closes it) and every action returns the page's "
+    " Tabs open in the headless browser by default. Use visible=true (the server browser Ed can watch over VNC) only when headless fails, for visual work (taking screenshots, looking at the screen, finding where something is), "
+    "when that browser is already signed in to the site, for uploads or downloads, or when a real person is needed (the site detects a script, a human check fails, or it wants a code or phone tap): "
+    "then send Ed the VNC link and say what to do. Ordinary logins, clicks and typing stay headless. Tabs stay open between calls (at most 8; each closes after 10 minutes unused). tab_list also shows every other window in the server browser (pop-ups such as Sign in with Google, and tabs Ed opened); tab_attach takes one over, and tab_close lets go of an attached window (close_window=true closes it) and every action returns the page's "
     "address and visible text, with no screenshot (to read results, use tab_js to pull just the fields you need into a short list over the debug port, like the dev console; use tab_look for a screenshot only as a fallback when text is not enough). Clicks, typing and key presses work on any site; typing into password or "
     "payment card boxes is refused. Clicks or keys that save, apply, delete, submit a change form or flip a setting wait for Ed's Approve tap on every site: "
     "if the result says pending, tell Ed in one short line to tap Approve (the request names the site and the change), then call tab_continue with the approval_id. "
@@ -897,9 +941,9 @@ def register(server, Image, _j):
             return server.tool()(wrapped)
         return deco
 
-    @tool("Open a lasting browser tab on hal9000 at `url`, or signed in with a saved login: give `site` (its nickname) and `path` instead of url. Returns the tab id.")
-    async def tab_open(url: str = "", site: str = "", path: str = "/", width: int = 1280, height: int = 800, wait_seconds: float = 2.0):
-        return await open_tab(url, site, path, width, height, wait_seconds)
+    @tool("Only to read a page? headless_read or browse_text is much cheaper. Open a lasting browser tab on hal9000 at `url`, or signed in with a saved login: give `site` (its nickname) and `path` instead of url. Returns the tab id.")
+    async def tab_open(url: str = "", site: str = "", path: str = "/", width: int = 1280, height: int = 800, wait_seconds: float = 2.0, visible: bool = False):
+        return await open_tab(url, site, path, width, height, wait_seconds, visible)
 
     @tool("Click in a tab, on the element matching a CSS `selector` or at page coordinates `x`,`y` (use tab_look first if you need a picture to find them).")
     async def tab_click(tab: str, selector: str | None = None, x: float | None = None, y: float | None = None,
