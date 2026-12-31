@@ -4,6 +4,7 @@ A Claude custom connector (MCP server) for administering a home server (Docker, 
 
 - **Install on your own server with Claude:** open [`INSTALL_WITH_CLAUDE.md`](INSTALL_WITH_CLAUDE.md) and give Claude the link. It lists the accounts you need (Tailscale, Claude, optional extras) and the steps only you can do. You choose your own server name; it becomes the connector name (`<name>-ops`) and your Tailscale machine names.
 - `ops/` connector, approval service, host runner, compose templates (`compose.example.yml`, `.env.example`).
+- `pdf-pages/` the file reader: a look-only service behind the `pdf_find`, `pdf_search`, `pdf_page`, `doc_find`, `doc_read`, `doc_page` and `archive_list` tools. See [`pdf-pages/README.md`](pdf-pages/README.md).
 - `chromium/` the HAL browser image (Chrome + VNC + DevTools + screen agent + scroll extension).
 - `tools/` helper scripts of the original owner (book harvester/OCR, tab janitor, browser start scripts, ...): optional, adapt before use.
 - `skills/` Claude skills of the original owner's workflow: optional, adapt before use.

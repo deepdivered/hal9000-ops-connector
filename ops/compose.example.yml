@@ -2,6 +2,11 @@
 # next to a root-only .env made from ../.env.example (see INSTALL_WITH_CLAUDE.md at the repo root).
 # Every name below comes from .env: SERVER_NAME (your server's name), OWNER_NAME, REPO_DIR (this repo on the server).
 # Nothing here is a secret. Images are BUILT LOCALLY from this repo (nothing is pulled from a private registry).
+
+# Folders the file reader may read (pdf_*, doc_* and archive_list tools). To share one more folder: add it here after a ":"
+# AND add a matching ":ro" line under pdf-pages > volumes, with the same path on both sides.
+x-reader-roots: &reader-roots "${READER_LIBRARY:-/portainer/Files/AppData/Config/hal9000-ops/library}:${POOL_HOST_DIR}:/portainer/Files/AppData/Config/hal9000-ops/tmp:/portainer/Files/AppData/Config/hal9000-ops/keep"
+
 services:
   docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
@@ -56,6 +61,8 @@ services:
       BROWSER_VIEW_URL: ${BROWSER_VIEW_URL:-}
       BROWSER_INTERNET_LOGINS: ${BROWSER_INTERNET_LOGINS:-}
       POOL_HOST_DIR: ${POOL_HOST_DIR}
+      READER_URL: http://pdf-pages:8090/   # the file reader below; remove this line to leave its tools out
+      READER_ROOTS: *reader-roots
       # OPS_NOTES_FILE: /notes/instructions.txt   # optional: replace the built-in instructions with your own text (mount it below)
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
@@ -64,11 +71,47 @@ services:
       - ${POOL_HOST_DIR}:/pool-downloads
       # - /portainer/Files/AppData/Config/hal9000-ops/notes:/notes:ro
     depends_on: [docker-proxy, approver, chromium-cdp]
-    networks: [front, back, approve, browse]
+    networks: [front, back, approve, browse, reader]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # File reader: PDFs, Office/LibreOffice files, CSV, text, EPUB and archives. Look-only: folders are mounted read-only, it has no
+  # internet and no published port, and only the connector can reach it. It reads as READER_UID:READER_GID, so that user must be
+  # able to read your files.
+  pdf-pages:
+    image: ${SERVER_NAME}-pdf-pages:local
+    build: ${REPO_DIR}/pdf-pages
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    restart: unless-stopped
+    user: "${READER_UID:-1000}:${READER_GID:-100}"
+    environment:
+      PYTHONWARNINGS: ignore
+      ROOTS: *reader-roots
+      CACHE: /cache
+      HOME: /cache
+    volumes:
+      - ${READER_LIBRARY:-/portainer/Files/AppData/Config/hal9000-ops/library}:${READER_LIBRARY:-/portainer/Files/AppData/Config/hal9000-ops/library}:ro
+      - ${POOL_HOST_DIR}:${POOL_HOST_DIR}:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/tmp:/portainer/Files/AppData/Config/hal9000-ops/tmp:ro
+      - /portainer/Files/AppData/Config/hal9000-ops/keep:/portainer/Files/AppData/Config/hal9000-ops/keep:ro
+      # - /path/to/another/folder:/path/to/another/folder:ro
+    networks: [reader]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /cache:size=1g,uid=${READER_UID:-1000},gid=${READER_GID:-100},mode=0770
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8090/health',timeout=3)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
 
   # The HAL browser: real Chrome on a virtual screen, VNC on 5900 (only on your LAN/tailnet), driven by the connector over 9223.
   # Build: docker compose build chromium   (see chromium/README.md for the VNC password file and the scroll extension)
@@ -177,4 +220,6 @@ networks:
   egress: {}          # the approver's way out (push notifications etc.)
   browse:
     internal: true    # connector <-> browser debugging port only
+  reader:
+    internal: true    # connector <-> file reader only
   browse-out: {}      # the browser's way out to the home network and internet

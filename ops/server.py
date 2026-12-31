@@ -9,6 +9,7 @@ Settings (environment variables):
   PORT          listen port, default 8000
   SERVER_NAME   what you call your server in Claude chats (default "my-server")
   OWNER_NAME    how Claude refers to the owner (default "the owner")
+  READER_URL, READER_ROOTS  the file reader service (see pdf_tools.py); without READER_URL its tools are left out
   OPS_NOTES_FILE  optional text file that replaces the built-in instructions (see profiles/)
 """
 import json
@@ -84,11 +85,20 @@ def _load_notes() -> str:
 
 
 SHELL_NOTE = _load_notes()
+if os.environ.get("READER_URL", "").strip():
+    SHELL_NOTE += (
+        "\nREADING FILES: to read a book or any PDF on the server, use pdf_find (locate it by name), pdf_search (which pages "
+        "hold some words) and pdf_page (the text of pages, or one page as a picture to read by eye). For Word, PowerPoint, "
+        "Excel, LibreOffice, CSV, XML, text, EPUB and exported Google files use doc_find, doc_read (text) and doc_page (one "
+        "page as a picture); for zip, 7z, rar and tar use archive_list, then doc_read or doc_page with member. All are "
+        "look-only and need no tap. Prefer them to run_command or the browser for reading files. Live Google Docs, Sheets and "
+        "Slides are not on the server: use the Google connectors for those."
+    )
 
 server = MCPServer(
     name=f"{SERVER_NAME}-ops",
     instructions=SHELL_NOTE if shell.ENABLED else READ_ONLY_NOTE,
-    version="0.6.0",
+    version="0.7.0",
 )
 
 
@@ -307,6 +317,11 @@ app = server.streamable_http_app(
         allowed_origins=allowed_origins,
     ),
 )
+
+import pdf_tools  # noqa: E402
+if pdf_tools.URL:
+    pdf_tools.register(server, Image, _j)
+
 
 def _apply_names() -> None:
     """Show this install's own names in tool descriptions: the code was written for 'Ed' and 'hal9000'."""
